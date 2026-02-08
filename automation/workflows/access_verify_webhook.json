@@ -63,7 +63,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{JSON.stringify($json)}}"
+        "jsonBody": "={{$json}}"
       }
     },
     {

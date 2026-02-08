@@ -40,10 +40,11 @@
         "jsonHeaders": "={{JSON.stringify({'x-test-id': $node['Build Test Intake'].json.test_id})}}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($node['Build Test Intake'].json) }}",
+        "jsonBody": "={{$node['Build Test Intake'].json}}",
         "options": {
           "timeout": 20000
-        }
+        },
+        "contentType": "json"
       },
       "id": "387d2827-dbbc-444c-90a9-6d7cf71dc645",
       "name": "POST Intake",
@@ -124,10 +125,11 @@
         "jsonHeaders": "={{JSON.stringify({'x-test-id': $node['Build Test Intake'].json.test_id})}}",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($node['Build Replay Event'].json) }}",
+        "jsonBody": "={{$node['Build Replay Event'].json}}",
         "options": {
           "timeout": 20000
-        }
+        },
+        "contentType": "json"
       },
       "id": "b13a7b76-dcbc-4e26-ba36-9de996292f0c",
       "name": "POST Orchestrator (Replay)",
@@ -617,7 +619,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{JSON.stringify({client_id: $node[\"Build Test Intake\"].json.client_id, item_key: $json.item_key})}}"
+        "jsonBody": "={{ { client_id: $node[\"Build Test Intake\"].json.client_id, item_key: $json.item_key } }}"
       },
       "continueOnFail": true
     },

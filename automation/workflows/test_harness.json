@@ -35,7 +35,7 @@
         "sendBody": true,
         "contentType": "json",
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify($json) }}"
+        "jsonBody": "={{$json}}"
       },
       "id": "d5ab8054-c5b9-4c4f-b304-f904654ef131",
       "name": "POST Intake",
