@@ -265,6 +265,27 @@
       ]
     },
     {
+      "id": "a7667812-78d8-4f27-b112-449b3e05c962",
+      "name": "Mode Is Full?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3680,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{String($env.E2E_MODE || 'core')}}",
+              "operation": "equals",
+              "value2": "full"
+            }
+          ]
+        }
+      }
+    },
+    {
       "parameters": {
         "operation": "executeQuery",
         "query": "=INSERT INTO onboarding_outbox (\n  event_id,\n  client_id,\n  kind,\n  payload,\n  outbox_payload_version,\n  status,\n  attempts,\n  next_retry_at,\n  side_effect_key,\n  priority\n)\nSELECT\n  NULL::uuid,\n  '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid,\n  'email',\n  jsonb_build_object(\n    'kind','email',\n    'template_key','access_request',\n    'to', '{{$node[\"Build Test Intake\"].json.primary_contact.email}}',\n    'subject', 'E2E: unknown outbox version',\n    'body', 'This should be dead-lettered (unknown version).',\n    'variables', jsonb_build_object(\n      'client_name', '{{$node[\"Build Test Intake\"].json.client_name}}',\n      'primary_contact_name', 'E2E Test User',\n      'access_items_list', 'GA4'\n    ),\n    'correlation_id', '{{$node[\"Build Test Intake\"].json.correlation_id}}',\n    'event_id', NULL,\n    'dedupe_key', NULL,\n    'side_effect_scope', ('e2e_unknown_version|' || '{{$node[\"Build Test Intake\"].json.primary_contact.email}}')\n  ),\n  '9.9.9',\n  'pending',\n  0,\n  now(),\n  encode(digest('email|' || '{{$node[\"Build Test Intake\"].json.client_id}}' || '|' || ('e2e_unknown_version|' || '{{$node[\"Build Test Intake\"].json.primary_contact.email}}'), 'sha256'), 'hex'),\n  5\nON CONFLICT DO NOTHING;\n",
@@ -322,7 +343,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const row = ($json[0] || $json);\nconst rows = row.outbox_rows || [];\n\nconst byKind = (k) => rows.filter(r => r.kind === k);\nconst byTpl = (tpl) => rows.filter(r => r.kind === 'email' && r.template_key === tpl);\n\n// Emails\nconst accessReq = byTpl('access_request');\nif (!accessReq.length) throw new Error('Missing access_request outbox row');\nif (!accessReq.some(r => r.status === 'sent')) throw new Error('access_request not sent yet');\n\nconst reminder = byTpl('access_reminder');\nif (!reminder.length) throw new Error('Missing access_reminder outbox row');\nif (!reminder.some(r => r.status === 'sent')) throw new Error('access_reminder not sent yet');\n\n// PM tasks\nconst pm = byKind('pm_task');\nif (pm.length < 5) throw new Error(`Expected >=5 pm_task rows, got ${pm.length}`);\nif (!pm.every(r => r.status === 'sent')) throw new Error('Not all pm_task rows are sent');\n\n// Unknown outbox version dead-letter\nconst unknown = rows.filter(r => r.outbox_payload_version === '9.9.9');\nif (!unknown.length) throw new Error('Missing unknown-version outbox row');\nif (!unknown.some(r => r.status === 'dead')) throw new Error('Unknown-version row not dead-lettered');\n\n// Internal alert existence (may remain pending until next notify tick)\nconst alerts = byKind('internal_alert');\nif (!alerts.length) throw new Error('Expected at least 1 internal_alert row');\nif (!alerts.every(r => ['pending','sent','failed','dead'].includes(r.status))) {\n  throw new Error('internal_alert has unexpected status');\n}\n\n// External refs should exist if pm_task adapters ran.\nif (Number(row.external_refs || 0) < 5) throw new Error(`Expected >=5 external_refs, got ${row.external_refs}`);\n\nreturn [{ json: { status: 'PASS_FINAL', outbox_rows: rows, external_refs: row.external_refs } }];"
+        "jsCode": "const row = ($json[0] || $json);\nconst rows = row.outbox_rows || [];\n\nconst mode = String($env.E2E_MODE || 'core');\nconst byKind = (k) => rows.filter(r => r.kind === k);\nconst byTpl = (tpl) => rows.filter(r => r.kind === 'email' && r.template_key === tpl);\n\n// Emails must work for core pass\nconst accessReq = byTpl('access_request');\nif (!accessReq.length) throw new Error('Missing access_request outbox row');\nif (!accessReq.some(r => r.status === 'sent')) throw new Error('access_request not sent yet');\n\nconst reminder = byTpl('access_reminder');\nif (!reminder.length) throw new Error('Missing access_reminder outbox row');\nif (!reminder.some(r => r.status === 'sent')) throw new Error('access_reminder not sent yet');\n\n// Unknown outbox version dead-letter (core reliability)\nconst unknown = rows.filter(r => r.outbox_payload_version === '9.9.9');\nif (!unknown.length) throw new Error('Missing unknown-version outbox row');\nif (!unknown.some(r => r.status === 'dead')) throw new Error('Unknown-version row not dead-lettered');\n\n// Internal alert existence (may remain pending until next notify tick)\nconst alerts = byKind('internal_alert');\nif (!alerts.length) throw new Error('Expected at least 1 internal_alert row');\nif (!alerts.every(r => ['pending','sent','failed','dead'].includes(r.status))) {\n  throw new Error('internal_alert has unexpected status');\n}\n\nif (mode === 'full') {\n  const pm = byKind('pm_task');\n  if (pm.length < 5) throw new Error(`Expected >=5 pm_task rows, got ${pm.length}`);\n  if (!pm.every(r => r.status === 'sent')) throw new Error('Not all pm_task rows are sent');\n\n  if (Number(row.external_refs || 0) < 5) throw new Error(`Expected >=5 external_refs, got ${row.external_refs}`);\n}\n\nreturn [{ json: { status: 'PASS_FINAL', mode, outbox_rows: rows, external_refs: row.external_refs } }];\n"
       },
       "id": "2732c490-8785-4dc0-899d-8d76581e3051",
       "name": "Assert Final",
@@ -431,7 +452,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Build a stable webhook response payload.\nconst clientId = $node['Build Test Intake'].json.client_id;\n\nconst baseline = $node['Check DB (Baseline)'].json;\nconst finalOutbox = $node['Check Outbox (Final)'].json;\n\nreturn [{\n  json: {\n    status: 'PASS',\n    client_id: clientId,\n    baseline_counts: baseline,\n    final_outbox: finalOutbox,\n    note: 'If NOTIFY_WORKFLOW_ID is set, notify workflow was executed twice for determinism. Otherwise, we waited for the scheduled notify run.',\n  }\n}];\n"
+        "jsCode": "// Build a stable webhook response payload.\nconst clientId = $node['Build Test Intake'].json.client_id;\n\nconst baseline = $node['Check DB (Baseline)'].json;\nconst finalOutbox = $node['Check Outbox (Final)'].json;\n\nreturn [{\n  json: {\n    status: 'PASS',\n    client_id: clientId,\n    baseline_counts: baseline,\n    final_outbox: finalOutbox,\n    mode: String($env.E2E_MODE || 'core'),\n    note: 'If NOTIFY_WORKFLOW_ID is set, notify workflow was executed twice for determinism. Otherwise, we waited for the scheduled notify run.',\n  }\n}];\n"
       }
     },
     {
@@ -853,7 +874,7 @@
       "main": [
         [
           {
-            "node": "Insert PM Tasks (Outbox)",
+            "node": "Mode Is Full?",
             "type": "main",
             "index": 0
           }
@@ -1147,6 +1168,24 @@
         [
           {
             "node": "POST Confirm (Submit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mode Is Full?": {
+      "main": [
+        [
+          {
+            "node": "Insert PM Tasks (Outbox)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert Unknown Outbox Version",
             "type": "main",
             "index": 0
           }
