@@ -1,0 +1,200 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SEO Onboarding",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "state_machine_version",
+    "client_id",
+    "client_name",
+    "current_state",
+    "state_entered_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string"
+    },
+    "state_machine_version": {
+      "type": "string"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "client_name": {
+      "type": "string"
+    },
+    "primary_domain": {
+      "type": "string"
+    },
+    "delivery_owner": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        }
+      }
+    },
+    "scope_doc_url": {
+      "type": "string"
+    },
+    "sow_url": {
+      "type": "string"
+    },
+    "billing_terms_summary": {
+      "type": "string"
+    },
+    "billing_terms_url": {
+      "type": "string"
+    },
+    "deliverables": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "credential_vault_ref": {
+      "type": "string"
+    },
+    "client_timezone": {
+      "type": "string"
+    },
+    "primary_contact": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string",
+          "format": "email"
+        }
+      },
+      "required": [
+        "name",
+        "email"
+      ]
+    },
+    "services_included": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "services_excluded": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "locations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "goals": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kpis": {
+      "type": "object",
+      "properties": {
+        "lead_definition": {
+          "type": "string"
+        },
+        "qualified_definition": {
+          "type": "string"
+        },
+        "target_cpa": {
+          "type": "number"
+        }
+      }
+    },
+    "current_state": {
+      "type": "string"
+    },
+    "state_entered_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "next_action_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "last_event_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "ready_to_deliver": {
+      "type": "boolean"
+    },
+    "ready_to_deliver_blockers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ready_to_deliver_checked_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "access_items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "item_key",
+          "status"
+        ],
+        "properties": {
+          "item_key": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "status": {
+            "type": "string"
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "due_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "escalation_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_reminded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "reminder_count": {
+            "type": "integer"
+          },
+          "client_confirmed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "client_confirmed_by": {
+            "type": "string"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

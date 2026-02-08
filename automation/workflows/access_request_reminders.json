@@ -1,0 +1,56 @@
+{
+  "name": "access_request_reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 1,
+              "unit": "hours"
+            }
+          ]
+        }
+      },
+      "id": "6e97650a-b106-40e1-a238-10abe70fc8b2",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH claimed_clients AS (\n  SELECT c.id AS client_id,\n         c.client_name,\n         c.primary_contact_name,\n         c.primary_contact_email,\n         c.correlation_id\n  FROM onboarding_clients c\n  WHERE EXISTS (\n    SELECT 1\n    FROM onboarding_access_items ai\n    WHERE ai.client_id = c.id\n      AND ai.status IN ('missing','requested')\n      AND ai.client_confirmed_at IS NULL\n      AND ai.verified_at IS NULL\n      AND ai.due_at <= now()\n  )\n  ORDER BY c.next_action_at NULLS FIRST, c.updated_at ASC\n  LIMIT 25\n  FOR UPDATE SKIP LOCKED\n), due_items AS (\n  SELECT ai.client_id, ai.item_key\n  FROM onboarding_access_items ai\n  JOIN claimed_clients cc ON cc.client_id = ai.client_id\n  WHERE ai.status IN ('missing','requested')\n    AND ai.client_confirmed_at IS NULL\n    AND ai.verified_at IS NULL\n    AND ai.due_at <= now()\n), updated_items AS (\n  UPDATE onboarding_access_items ai\n  SET reminder_count = ai.reminder_count + 1,\n      last_reminded_at = now(),\n      due_at = now() + (CASE\n        WHEN ai.reminder_count + 1 = 1 THEN interval '2 days'\n        WHEN ai.reminder_count + 1 = 2 THEN interval '4 days'\n        ELSE interval '7 days'\n      END),\n      updated_at = now()\n  FROM due_items di\n  WHERE ai.client_id = di.client_id\n    AND ai.item_key = di.item_key\n  RETURNING ai.client_id\n), missing_items AS (\n  SELECT ai.client_id,\n         array_agg(ai.item_key ORDER BY ai.item_key) AS item_keys,\n         max(ai.reminder_count) AS reminder_seq,\n         bool_or(ai.escalation_at <= now()) AS needs_escalation,\n         min(LEAST(COALESCE(ai.due_at, ai.escalation_at), COALESCE(ai.escalation_at, ai.due_at))) AS next_action_at\n  FROM onboarding_access_items ai\n  JOIN claimed_clients cc ON cc.client_id = ai.client_id\n  WHERE ai.status IN ('missing','requested')\n    AND ai.client_confirmed_at IS NULL\n    AND ai.verified_at IS NULL\n  GROUP BY ai.client_id\n), update_clients AS (\n  UPDATE onboarding_clients c\n  SET next_action_at = mi.next_action_at,\n      updated_at = now()\n  FROM missing_items mi\n  WHERE c.id = mi.client_id\n  RETURNING c.id\n), outbox_ins AS (\n  INSERT INTO onboarding_outbox (\n    event_id,\n    client_id,\n    kind,\n    payload,\n    outbox_payload_version,\n    status,\n    attempts,\n    next_retry_at,\n    side_effect_key,\n    priority\n  )\n  SELECT\n    NULL::uuid,\n    cc.client_id,\n    'email',\n    jsonb_build_object(\n      'kind', 'email',\n      'template_key', CASE WHEN mi.needs_escalation THEN 'access_escalation' ELSE 'access_reminder' END,\n      'to', COALESCE(cc.primary_contact_email, 'test@example.com'),\n      'subject', CASE WHEN mi.needs_escalation THEN ('Escalation: Access needed for ' || cc.client_name) ELSE ('Reminder: Access needed for ' || cc.client_name) END,\n      'body', (\n        'Hi ' || COALESCE(cc.primary_contact_name, 'there') || E'\n\n'\n        || 'We still need the following access items:' || E'\n'\n        || array_to_string(mi.item_keys, E'\n') || E'\n\n'\n        || 'Please grant access via delegated invites or your password manager.' || E'\n\n'\n        || 'Thanks,' || E'\n'\n        || 'SEO Onboarding Team' || E'\n'\n      ),\n      'variables', jsonb_build_object(\n        'client_name', cc.client_name,\n        'primary_contact_name', COALESCE(cc.primary_contact_name, 'there'),\n        'access_items_list', array_to_string(mi.item_keys, ', ')\n      ),\n      'correlation_id', cc.correlation_id,\n      'event_id', NULL,\n      'dedupe_key', NULL,\n      'reminder_seq', mi.reminder_seq,\n      'side_effect_scope', (\n        (CASE WHEN mi.needs_escalation THEN 'access_escalation' ELSE 'access_reminder' END)\n        || '|' || COALESCE(cc.primary_contact_email, 'test@example.com')\n        || '|' || mi.reminder_seq\n      )\n    ),\n    '1.0.0',\n    'pending',\n    0,\n    now(),\n    encode(\n      digest(\n        'email|' || cc.client_id::text || '|' || (\n          (CASE WHEN mi.needs_escalation THEN 'access_escalation' ELSE 'access_reminder' END)\n          || '|' || COALESCE(cc.primary_contact_email, 'test@example.com')\n          || '|' || mi.reminder_seq\n        ),\n        'sha256'\n      ),\n      'hex'\n    ),\n    {{$env.PRIORITY_EMAIL || 80}}\n  FROM claimed_clients cc\n  JOIN missing_items mi ON mi.client_id = cc.client_id\n  ON CONFLICT DO NOTHING\n  RETURNING id\n)\nSELECT\n  (SELECT count(*) FROM claimed_clients) AS clients_claimed,\n  (SELECT count(*) FROM outbox_ins) AS outbox_rows_inserted;\n"
+      },
+      "id": "5f7f5f45-25de-4042-9da5-83d60bb7e60f",
+      "name": "Process Due Access Items",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        260,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Process Due Access Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

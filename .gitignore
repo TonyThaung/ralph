@@ -11,3 +11,9 @@ progress.txt
 
 #Claude
 .claude/
+
+# Local virtualenvs
+.venv/
+
+# Beads local DB (do not commit)
+.beads/

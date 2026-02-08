@@ -1,0 +1,14 @@
+{
+  "dedupe_key": "abc123",
+  "event_type": "event.intake_received",
+  "client_id": "client-123",
+  "source_type": "external",
+  "stable_source_id": "typeform:submission:123",
+  "occurred_at": "2026-02-05T10:05:00Z",
+  "received_at": "2026-02-05T10:05:01Z",
+  "event_schema_version": "1.0.0",
+  "event_version": "1.0.0",
+  "payload": {
+    "foo": "bar"
+  }
+}

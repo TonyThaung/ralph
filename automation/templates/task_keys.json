@@ -1,0 +1,22 @@
+[
+  {
+    "task_key": "grant_ga4_access",
+    "description": "Request GA4 access"
+  },
+  {
+    "task_key": "grant_gsc_access",
+    "description": "Request GSC access"
+  },
+  {
+    "task_key": "kickoff_call",
+    "description": "Schedule kickoff call"
+  },
+  {
+    "task_key": "baseline_snapshot",
+    "description": "Capture baseline metrics"
+  },
+  {
+    "task_key": "roadmap_delivery",
+    "description": "Deliver 90-day roadmap"
+  }
+]

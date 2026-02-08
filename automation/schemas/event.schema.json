@@ -1,0 +1,100 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Onboarding Event Envelope",
+  "type": "object",
+  "required": [
+    "event_type",
+    "client_id",
+    "source_type",
+    "occurred_at",
+    "received_at",
+    "event_schema_version",
+    "event_version",
+    "payload"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "dedupe_key": {
+      "type": "string"
+    },
+    "correlation_id": {
+      "type": "string"
+    },
+    "event_type": {
+      "type": "string"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "source_type": {
+      "type": "string",
+      "enum": [
+        "internal",
+        "external"
+      ]
+    },
+    "source": {
+      "type": "string"
+    },
+    "stable_source_id": {
+      "type": "string"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "processed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "event_schema_version": {
+      "type": "string"
+    },
+    "event_version": {
+      "type": "string"
+    },
+    "canonical_payload": {
+      "type": "object"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "source_type": {
+            "const": "internal"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "event_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "source_type": {
+            "const": "external"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "stable_source_id"
+        ]
+      }
+    }
+  ]
+}

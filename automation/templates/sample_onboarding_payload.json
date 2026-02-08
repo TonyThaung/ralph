@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "state_machine_version": "1.0.0",
+  "client_id": "client-123",
+  "client_name": "Example Co",
+  "current_state": "state.signed",
+  "state_entered_at": "2026-02-05T10:00:00Z",
+  "primary_contact": {
+    "name": "Alex Smith",
+    "email": "alex@example.com"
+  },
+  "services_included": [
+    "seo"
+  ],
+  "locations": [
+    "San Francisco"
+  ],
+  "kpis": {
+    "lead_definition": "Form submit",
+    "qualified_definition": "Sales qualified",
+    "target_cpa": 120.0
+  },
+  "access_items": [
+    {
+      "item_key": "ga4_access",
+      "status": "missing"
+    }
+  ]
+}

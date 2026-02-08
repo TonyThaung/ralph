@@ -1,0 +1,13 @@
+{
+  "adapter_payload_version": "1.0.0",
+  "system": "notion",
+  "internal_object_type": "pm_task",
+  "internal_object_id": "client:client-123:pm_task:grant_ga4_access",
+  "task_key": "grant_ga4_access",
+  "action": "upsert",
+  "title": "Grant GA4 access",
+  "description": "Provide GA4 access",
+  "payload": {
+    "dummy": true
+  }
+}

@@ -1,0 +1,22 @@
+[
+  {
+    "item_key": "ga4_access",
+    "description": "Google Analytics 4 access"
+  },
+  {
+    "item_key": "gsc_access",
+    "description": "Google Search Console access"
+  },
+  {
+    "item_key": "gtm_access",
+    "description": "Google Tag Manager access"
+  },
+  {
+    "item_key": "cms_access",
+    "description": "CMS access"
+  },
+  {
+    "item_key": "dns_access",
+    "description": "DNS access"
+  }
+]

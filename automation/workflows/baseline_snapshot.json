@@ -1,0 +1,159 @@
+{
+  "name": "baseline_snapshot",
+  "nodes": [
+    {
+      "id": "f4217272-6fd9-490e-9fcc-c8c699f882ce",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "onboarding/baseline/snapshot",
+        "httpMethod": "POST",
+        "options": {},
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "212ff615-2c02-4a3b-8642-d42b0faa9183",
+      "name": "Build Snapshot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $json.body || $json;\nif (!data.client_id) throw new Error('client_id is required');\n\nconst nowIso = new Date().toISOString();\nconst source = data.source ? String(data.source) : 'manual';\n\n// v1: accept provided metrics payload; optional future: fetch GA4/GSC via API.\nconst payload = data.payload || { note: 'baseline snapshot placeholder', captured_at: nowIso };\n\nreturn [{\n  json: {\n    client_id: String(data.client_id),\n    source,\n    captured_at: nowIso,\n    payload,\n    correlation_id: data.correlation_id ? String(data.correlation_id) : null,\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "0e399348-2284-4cc0-8478-f69d62417043",
+      "name": "Insert Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO baseline_snapshots (client_id, source, captured_at, payload)\nVALUES (\n  '{{$json.client_id}}'::uuid,\n  '{{$json.source}}',\n  '{{$json.captured_at}}'::timestamptz,\n  '{{$json.payload && JSON.stringify($json.payload).replace(/'/g, \"''\")}}'::jsonb\n)\nRETURNING id;"
+      }
+    },
+    {
+      "id": "16f969c6-6908-4aa4-988c-d0ab988366d6",
+      "name": "Build Baseline Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $node['Build Snapshot'].json;\nconst nowIso = new Date().toISOString();\n\nreturn [{\n  json: {\n    event_id: (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : '00000000-0000-0000-0000-000000000097',\n    event_type: 'event.baseline_snapshot_completed',\n    client_id: data.client_id,\n    correlation_id: data.correlation_id,\n    source_type: 'internal',\n    occurred_at: nowIso,\n    received_at: nowIso,\n    event_schema_version: '1.0.0',\n    event_version: '1.0.0',\n    payload: {\n      source: data.source,\n      snapshot: data.payload,\n    },\n  }\n}];"
+      }
+    },
+    {
+      "id": "ac318244-e2f3-44f3-9017-a7bbe367ad11",
+      "name": "POST Orchestrator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        880,
+        0
+      ],
+      "continueOnFail": true,
+      "parameters": {
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
+        "method": "POST",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}"
+      }
+    },
+    {
+      "id": "bbf8ee63-1c6b-475a-9704-3ab13a5d83c9",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json}}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Build Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Insert Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Build Baseline Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Baseline Event": {
+      "main": [
+        [
+          {
+            "node": "POST Orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

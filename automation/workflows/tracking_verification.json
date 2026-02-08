@@ -1,0 +1,109 @@
+{
+  "name": "tracking_verification",
+  "nodes": [
+    {
+      "id": "c61c67c1-3148-4f9f-8175-1767ff26b35c",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "onboarding/tracking/verify",
+        "httpMethod": "POST",
+        "options": {},
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "f2aee3dc-8d85-40ed-bed9-cea188363b5f",
+      "name": "Build Verification Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $json.body || $json;\nif (!data.client_id) throw new Error('client_id is required');\n\n// v1: manual confirmation. If you later add real GA4/GSC checks, only emit this event when checks pass.\nconst eventId = (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : '00000000-0000-0000-0000-000000000098';\nconst nowIso = new Date().toISOString();\n\nreturn [{\n  json: {\n    event_id: eventId,\n    event_type: 'event.tracking_verification_completed',\n    client_id: String(data.client_id),\n    correlation_id: data.correlation_id ? String(data.correlation_id) : null,\n    source_type: 'internal',\n    occurred_at: nowIso,\n    received_at: nowIso,\n    event_schema_version: '1.0.0',\n    event_version: '1.0.0',\n    payload: {\n      verified_by: data.verified_by || 'manual',\n      note: data.note || null,\n    },\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "e9289e92-a39c-4735-8933-b51660d06a8e",
+      "name": "POST Orchestrator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        440,
+        0
+      ],
+      "continueOnFail": true,
+      "parameters": {
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
+        "method": "POST",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}"
+      }
+    },
+    {
+      "id": "084056fa-ff55-4db2-85a1-1c6d878e5364",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json}}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Build Verification Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Verification Event": {
+      "main": [
+        [
+          {
+            "node": "POST Orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

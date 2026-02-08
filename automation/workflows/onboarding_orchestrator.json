@@ -1,0 +1,101 @@
+{
+  "name": "onboarding_orchestrator",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "onboarding/event",
+        "httpMethod": "POST",
+        "options": {},
+        "responseMode": "responseNode"
+      },
+      "id": "fb3be9da-a7ba-4025-8728-d1314fec3945",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "seo-onboarding-event"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize event and generate a single SQL statement for atomic processing.\n// NOTE: Node.js require() is disallowed in Code nodes on many n8n installs.\n\nconst e = $json.body || $json;\nconst nowIso = new Date().toISOString();\n\n// Defaults\nif (!e.event_schema_version) e.event_schema_version = '1.0.0';\nif (!e.event_version) e.event_version = '1.0.0';\nif (!e.occurred_at) e.occurred_at = nowIso;\nif (!e.received_at) e.received_at = nowIso;\n\n// Event naming: event.<verb_past_tense_or_completed>\nconst eventToState = {\n  'event.intake_received': 'state.intake_received',\n  'event.access_checklist_sent': 'state.intake_received',\n  // state.access_complete means access is VERIFIED (not just client-confirmed)\n  'event.access_completed': 'state.access_complete',\n  'event.tracking_verification_completed': 'state.tracking_verified',\n  'event.baseline_snapshot_completed': 'state.baseline_done',\n  'event.roadmap_delivered': 'state.roadmap_delivered',\n  'event.execution_started': 'state.execution_started',\n};\nconst nextState = eventToState[e.event_type] || null;\n\n// Allowed current states per target state (enforces the state machine).\nconst allowedFromByTarget = {\n  'state.intake_received': ['state.signed', 'state.intake_received'],\n  'state.access_complete': ['state.intake_received', 'state.access_complete'],\n  'state.tracking_verified': ['state.access_complete', 'state.tracking_verified'],\n  'state.baseline_done': ['state.tracking_verified', 'state.baseline_done'],\n  'state.roadmap_delivered': ['state.baseline_done', 'state.roadmap_delivered'],\n  'state.execution_started': ['state.roadmap_delivered', 'state.execution_started'],\n};\nconst allowedFrom = nextState ? (allowedFromByTarget[nextState] || []) : [];\n\nconst sqlStr = (v) => {\n  if (v === null || v === undefined) return 'NULL';\n  return \"'\" + String(v).replace(/'/g, \"''\") + \"'\";\n};\nconst sqlJsonb = (obj) => {\n  if (obj === null || obj === undefined) return 'NULL';\n  const s = JSON.stringify(obj).replace(/'/g, \"''\");\n  return \"'\" + s + \"'::jsonb\";\n};\n\nconst corrLit = e.correlation_id ? sqlStr(e.correlation_id) : 'NULL';\nconst nextStateLit = nextState ? sqlStr(nextState) : 'NULL';\n\nconst transitionWhere = nextState\n  ? `AND c.current_state IN (${allowedFrom.map(sqlStr).join(',')})`\n  : '';\n\nconst stableSourceLit = e.stable_source_id ? sqlStr(e.stable_source_id) : 'NULL';\nconst canonicalPayloadExpr = (e.canonical_payload !== undefined && e.canonical_payload !== null)\n  ? sqlJsonb(e.canonical_payload)\n  : (e.payload !== undefined && e.payload !== null)\n    ? sqlJsonb(e.payload)\n    : 'NULL';\n\n// External events: dedupe_key may be omitted; orchestrator computes deterministically.\nconst dedupeKeyLit = e.dedupe_key ? sqlStr(e.dedupe_key) : 'NULL';\nconst computedExternalDedupe = `encode(digest(${sqlStr(e.client_id)} || '|' || ${sqlStr(e.event_type)} || '|' || COALESCE(${stableSourceLit}, '') || '|' || COALESCE((${canonicalPayloadExpr})::text, ''), 'sha256'), 'hex')`;\nconst dedupeKeyExpr = (e.source_type === 'external')\n  ? `COALESCE(${dedupeKeyLit}, ${computedExternalDedupe})`\n  : dedupeKeyLit;\n\nconst clientIdLit = sqlStr(e.client_id);\n\n// Access item events\nconst payloadToken = e.payload && e.payload.token ? String(e.payload.token) : null;\nconst payloadItemKey = e.payload && e.payload.item_key ? String(e.payload.item_key) : null;\n\nlet accessCtes = '';\nlet accessConfirmAlertCtes = '';\n\nif (e.event_type === 'event.access_item_confirmed') {\n  const tokLit = payloadToken ? sqlStr(payloadToken) : 'NULL';\n  const itemLit = payloadItemKey ? sqlStr(payloadItemKey) : 'NULL';\n\n  accessCtes += `, confirm_tok AS (\n    SELECT t.client_id, t.item_key, t.token\n    FROM onboarding_access_tokens t\n    WHERE t.token = ${tokLit}::uuid\n      AND t.client_id = ${clientIdLit}::uuid\n      AND t.revoked_at IS NULL\n      AND t.expires_at > now()\n    FOR UPDATE\n  ), mark_token_used AS (\n    UPDATE onboarding_access_tokens t\n    SET used_at = COALESCE(t.used_at, now()),\n        updated_at = now()\n    FROM confirm_tok ct\n    WHERE t.client_id = ct.client_id AND t.item_key = ct.item_key\n      AND EXISTS (SELECT 1 FROM ins_event)\n    RETURNING 1\n  ), mark_client_confirmed AS (\n    UPDATE onboarding_access_items ai\n    SET status = 'client_confirmed',\n        client_confirmed_at = COALESCE(ai.client_confirmed_at, now()),\n        client_confirmed_by = COALESCE(ai.client_confirmed_by, 'client_link'),\n        updated_at = now()\n    FROM confirm_tok ct\n    WHERE ai.client_id = ct.client_id AND ai.item_key = ct.item_key\n      AND EXISTS (SELECT 1 FROM ins_event)\n    RETURNING 1\n  )`;\n\n  // Notify internal team that verification is required (outbox-driven).\n  // One alert per client+item+token (idempotent via side_effect_key).\n  accessConfirmAlertCtes += `, verify_needed AS (\n    SELECT 1 AS needs\n    FROM ins_event\n    WHERE EXISTS (SELECT 1 FROM confirm_tok)\n  ), verify_alert AS (\n    INSERT INTO onboarding_outbox (event_id, client_id, kind, payload, outbox_payload_version, status, attempts, next_retry_at, side_effect_key, priority)\n    SELECT\n      NULL::uuid,\n      ${clientIdLit}::uuid,\n      'internal_alert',\n      jsonb_build_object(\n        'kind','internal_alert',\n        'severity','info',\n        'message',('Client confirmed access item; verification required: ' || ${itemLit}),\n        'client_id',${clientIdLit},\n        'item_key',${itemLit},\n        'correlation_id', COALESCE(${corrLit}, (SELECT correlation_id FROM cur)),\n        'event_id', COALESCE(${sqlStr(e.event_id || null)}, ${dedupeKeyExpr}),\n        'side_effect_scope', ('verify_needed|' || ${itemLit} || '|' || ${tokLit})\n      ),\n      '1.0.0',\n      'pending',\n      0,\n      now(),\n      encode(digest('internal_alert|' || ${clientIdLit} || '|' || ('verify_needed|' || ${itemLit} || '|' || ${tokLit}), 'sha256'), 'hex'),\n      100\n    FROM verify_needed\n    ON CONFLICT DO NOTHING\n    RETURNING id\n  )`;\n}\n\nif (e.event_type === 'event.access_item_verified') {\n  const itemLit = payloadItemKey ? sqlStr(payloadItemKey) : 'NULL';\n  accessCtes += `, verify_item AS (\n    UPDATE onboarding_access_items ai\n    SET status = 'verified',\n        verified_at = COALESCE(ai.verified_at, now()),\n        updated_at = now()\n    WHERE ai.client_id = ${clientIdLit}::uuid\n      AND ai.item_key = ${itemLit}\n      AND EXISTS (SELECT 1 FROM ins_event)\n    RETURNING 1\n  )`;\n}\n\n// Outbox insert: queue access checklist email on intake_received.\n// The orchestrator never sends emails/webhooks/PM tasks directly.\nlet outboxInsert = '';\nif (e.event_type === 'event.intake_received') {\n  const kind = 'email';\n  const templateKey = 'access_request';\n\n  const to = (e.payload && e.payload.primary_contact_email)\n    ? String(e.payload.primary_contact_email).trim().toLowerCase()\n    : 'test@example.com';\n\n  const clientName = (e.payload && e.payload.client_name)\n    ? String(e.payload.client_name)\n    : 'Client';\n\n  const variables = {\n    client_name: clientName,\n    primary_contact_name: (e.payload && e.payload.primary_contact_name) ? String(e.payload.primary_contact_name) : 'there',\n    access_items_list: 'GA4, GSC, GTM, CMS, DNS',\n  };\n\n  const subject = `Access request: ${clientName}`;\n\n  const accessItems = String(variables.access_items_list || '')\n    .split(',')\n    .map((s) => s.trim())\n    .filter(Boolean);\n\n  const accessBullets = accessItems.length\n    ? accessItems.map((k) => `- ${k}`).join('\n')\n    : '- (no access items configured)';\n\n  const body = `Hi ${variables.primary_contact_name},\n\nTo begin SEO onboarding for ${clientName}, please grant access to:\n\n${accessBullets}\n\nPreferred: delegated invites (Google/WordPress/etc.)\nAlternate: share via password manager (1Password/LastPass).\n\nThanks,\nSEO Onboarding Team\n`;\n\n  const sideEffectScope = `${templateKey}|${to}`;\n\n  const payload = {\n    kind: 'email',\n    template_key: templateKey,\n    to,\n    subject,\n    body,\n    variables,\n    correlation_id: e.correlation_id || null,\n    event_id: e.event_id || null,\n    dedupe_key: e.dedupe_key || null,\n    side_effect_scope: sideEffectScope,\n  };\n\n  outboxInsert = `, outbox AS (\n    INSERT INTO onboarding_outbox (event_id, client_id, kind, payload, outbox_payload_version, status, attempts, next_retry_at, side_effect_key, priority)\n    SELECT ${sqlStr(e.event_id || null)}::uuid, ${clientIdLit}::uuid, 'email', ${sqlJsonb(payload)}, '1.0.0', 'pending', 0, now(),\n      encode(digest('email|' || ${clientIdLit} || '|' || ${sqlStr(sideEffectScope)}, 'sha256'), 'hex'),\n      80\n    FROM ins_event\n    ON CONFLICT DO NOTHING\n    RETURNING id\n  )`;\n}\n\n// Roll up access verification status (used for gating + readiness)\nconst accessRollupCte = `, access_rollup AS (\n  SELECT\n    ${clientIdLit}::uuid AS client_id,\n    COALESCE(bool_and(ai.verified_at IS NOT NULL), false) AS all_access_verified,\n    COALESCE(\n      jsonb_agg(('access_unverified:' || ai.item_key)) FILTER (WHERE ai.verified_at IS NULL),\n      '[]'::jsonb\n    ) AS access_unverified_blockers\n  FROM onboarding_access_items ai\n  WHERE ai.client_id = ${clientIdLit}::uuid\n)`;\n\n// Next action time for CLIENT reminders: only missing/requested, not client_confirmed.\nconst missingAccessCte = `, missing_access AS (\n  SELECT\n    ai.client_id,\n    min(LEAST(COALESCE(ai.due_at, ai.escalation_at), COALESCE(ai.escalation_at, ai.due_at))) AS next_action_at\n  FROM onboarding_access_items ai\n  WHERE ai.client_id = ${clientIdLit}::uuid\n    AND ai.status IN ('missing','requested')\n    AND ai.client_confirmed_at IS NULL\n    AND ai.verified_at IS NULL\n  GROUP BY ai.client_id\n)`;\n\n// Ready-to-deliver checklist (binary + blockers). Used to hard-gate execution.\nconst readyEvalCte = `, blockers AS (\n  SELECT\n    c.id AS client_id,\n    COALESCE(jsonb_agg(b) FILTER (WHERE b IS NOT NULL), '[]'::jsonb) AS blockers\n  FROM onboarding_clients c\n  JOIN access_rollup ar ON ar.client_id = c.id\n  LEFT JOIN LATERAL (\n    SELECT unnest(ARRAY[\n      CASE WHEN c.delivery_owner_email IS NULL OR btrim(c.delivery_owner_email) = '' THEN 'owner_missing' END,\n      CASE WHEN c.scope_doc_url IS NULL OR btrim(c.scope_doc_url) = '' THEN 'scope_doc_missing' END,\n      CASE WHEN (c.billing_terms_summary IS NULL OR btrim(c.billing_terms_summary) = '') AND (c.billing_terms_url IS NULL OR btrim(c.billing_terms_url) = '') THEN 'billing_terms_missing' END,\n      CASE WHEN c.deliverables_json IS NULL OR jsonb_typeof(c.deliverables_json) <> 'array' OR jsonb_array_length(c.deliverables_json) = 0 THEN 'deliverables_missing' END\n    ]) AS b\n    UNION ALL\n    SELECT jsonb_array_elements_text(ar.access_unverified_blockers) AS b\n  ) x ON true\n  WHERE c.id = ${clientIdLit}::uuid\n  GROUP BY c.id\n), ready_eval AS (\n  SELECT\n    client_id,\n    blockers,\n    (jsonb_array_length(blockers) = 0) AS is_ready\n  FROM blockers\n)`;\n\nconst sql = `WITH cur AS (\n  SELECT id, current_state, correlation_id\n  FROM onboarding_clients\n  WHERE id = ${clientIdLit}::uuid\n), ins_event AS (\n  INSERT INTO onboarding_events (event_id, dedupe_key, correlation_id, event_type, client_id, source_type, source, stable_source_id, event_schema_version, event_version, occurred_at, received_at, processed_at, canonical_payload, payload)\n  VALUES (\n    ${sqlStr(e.event_id || null)}::uuid,\n    ${dedupeKeyExpr},\n    COALESCE(${corrLit}, (SELECT correlation_id FROM cur)),\n    ${sqlStr(e.event_type)},\n    ${clientIdLit}::uuid,\n    ${sqlStr(e.source_type)},\n    ${sqlStr(e.source || null)},\n    ${stableSourceLit},\n    ${sqlStr(e.event_schema_version)},\n    ${sqlStr(e.event_version)},\n    ${sqlStr(e.occurred_at)}::timestamptz,\n    ${sqlStr(e.received_at)}::timestamptz,\n    now(),\n    ${sqlJsonb(e.canonical_payload || null)},\n    ${sqlJsonb(e.payload || null)}\n  )\n  ON CONFLICT DO NOTHING\n  RETURNING 1\n)${accessCtes}${accessRollupCte}${missingAccessCte}${readyEvalCte}\n, upd_ready AS (\n  UPDATE onboarding_clients c\n  SET ready_to_deliver = (SELECT is_ready FROM ready_eval),\n      ready_to_deliver_blockers = (SELECT blockers FROM ready_eval),\n      ready_to_deliver_checked_at = now(),\n      updated_at = now()\n  WHERE c.id = ${clientIdLit}::uuid\n    AND EXISTS (SELECT 1 FROM ins_event)\n  RETURNING c.id, c.ready_to_deliver\n), upd_client AS (\n  UPDATE onboarding_clients c\n  SET current_state = CASE\n        WHEN ${nextStateLit} IS NOT NULL AND ${nextStateLit} <> c.current_state THEN ${nextStateLit}\n        WHEN c.current_state = 'state.intake_received' AND (SELECT all_access_verified FROM access_rollup) THEN 'state.access_complete'\n        ELSE c.current_state\n      END,\n      state_entered_at = CASE\n        WHEN ${nextStateLit} IS NOT NULL AND ${nextStateLit} <> c.current_state THEN now()\n        WHEN c.current_state = 'state.intake_received' AND (SELECT all_access_verified FROM access_rollup) THEN now()\n        ELSE c.state_entered_at\n      END,\n      last_event_at = now(),\n      updated_at = now(),\n      next_action_at = (SELECT next_action_at FROM missing_access)\n  WHERE c.id = ${clientIdLit}::uuid\n    AND EXISTS (SELECT 1 FROM ins_event)\n    ${transitionWhere}\n    AND (CASE WHEN ${nextStateLit} = 'state.execution_started' THEN (SELECT is_ready FROM ready_eval) ELSE true END)\n    AND (CASE WHEN ${nextStateLit} = 'state.access_complete' THEN (SELECT all_access_verified FROM access_rollup) ELSE true END)\n  RETURNING c.id\n)${outboxInsert}${accessConfirmAlertCtes}\n, bad_transition AS (\n  SELECT 1 AS bad\n  FROM ins_event\n  WHERE ${nextStateLit} IS NOT NULL\n    AND NOT EXISTS (SELECT 1 FROM upd_client)\n    AND NOT (${nextStateLit} = 'state.execution_started' AND (SELECT is_ready FROM ready_eval) = false)\n    AND NOT (${nextStateLit} = 'state.access_complete' AND (SELECT all_access_verified FROM access_rollup) = false)\n), alert AS (\n  INSERT INTO onboarding_outbox (event_id, client_id, kind, payload, outbox_payload_version, status, attempts, next_retry_at, side_effect_key, priority)\n  SELECT\n    ${sqlStr(e.event_id || null)}::uuid,\n    ${clientIdLit}::uuid,\n    'internal_alert',\n    jsonb_build_object(\n      'kind','internal_alert',\n      'severity','error',\n      'message',${sqlStr(`Invalid transition: client=${e.client_id} event=${e.event_type} target_state=${nextState || 'null'}`)},\n      'correlation_id', COALESCE(${corrLit}, (SELECT correlation_id FROM cur)),\n      'event_id', COALESCE(${sqlStr(e.event_id || null)}, ${dedupeKeyExpr}),\n      'side_effect_scope', ('error|' || encode(digest(${sqlStr(`Invalid transition: client=${e.client_id} event=${e.event_type} target_state=${nextState || 'null'}`)}, 'sha256'), 'hex'))\n    ),\n    '1.0.0',\n    'pending',\n    0,\n    now(),\n    encode(digest('internal_alert|' || ${clientIdLit} || '|' || ('error|' || encode(digest(${sqlStr(`Invalid transition: client=${e.client_id} event=${e.event_type} target_state=${nextState || 'null'}`)}, 'sha256'), 'hex')), 'sha256'), 'hex'),\n    100\n  FROM bad_transition\n  ON CONFLICT DO NOTHING\n  RETURNING id\n), not_ready AS (\n  SELECT 1 AS bad\n  FROM ins_event\n  WHERE ${nextStateLit} = 'state.execution_started'\n    AND (SELECT is_ready FROM ready_eval) = false\n), not_ready_alert AS (\n  INSERT INTO onboarding_outbox (event_id, client_id, kind, payload, outbox_payload_version, status, attempts, next_retry_at, side_effect_key, priority)\n  SELECT\n    ${sqlStr(e.event_id || null)}::uuid,\n    ${clientIdLit}::uuid,\n    'internal_alert',\n    jsonb_build_object(\n      'kind','internal_alert',\n      'severity','error',\n      'message','Ready to Deliver gate blocked execution_started',\n      'blockers',(SELECT blockers FROM ready_eval),\n      'correlation_id', COALESCE(${corrLit}, (SELECT correlation_id FROM cur)),\n      'event_id', COALESCE(${sqlStr(e.event_id || null)}, ${dedupeKeyExpr}),\n      'side_effect_scope', ('ready_to_deliver_blocked|' || encode(digest(((SELECT blockers FROM ready_eval)::text), 'sha256'), 'hex'))\n    ),\n    '1.0.0',\n    'pending',\n    0,\n    now(),\n    encode(digest('internal_alert|' || ${clientIdLit} || '|' || ('ready_to_deliver_blocked|' || encode(digest(((SELECT blockers FROM ready_eval)::text), 'sha256'), 'hex')), 'sha256'), 'hex'),\n    100\n  FROM not_ready\n  ON CONFLICT DO NOTHING\n  RETURNING id\n), access_gate AS (\n  SELECT 1 AS bad\n  FROM ins_event\n  WHERE ${nextStateLit} = 'state.access_complete'\n    AND (SELECT all_access_verified FROM access_rollup) = false\n), access_gate_alert AS (\n  INSERT INTO onboarding_outbox (event_id, client_id, kind, payload, outbox_payload_version, status, attempts, next_retry_at, side_effect_key, priority)\n  SELECT\n    ${sqlStr(e.event_id || null)}::uuid,\n    ${clientIdLit}::uuid,\n    'internal_alert',\n    jsonb_build_object(\n      'kind','internal_alert',\n      'severity','error',\n      'message','Access gate blocked access_complete (access not verified)',\n      'blockers',(SELECT access_unverified_blockers FROM access_rollup),\n      'correlation_id', COALESCE(${corrLit}, (SELECT correlation_id FROM cur)),\n      'event_id', COALESCE(${sqlStr(e.event_id || null)}, ${dedupeKeyExpr}),\n      'side_effect_scope', ('access_complete_blocked|' || encode(digest(((SELECT access_unverified_blockers FROM access_rollup)::text), 'sha256'), 'hex'))\n    ),\n    '1.0.0',\n    'pending',\n    0,\n    now(),\n    encode(digest('internal_alert|' || ${clientIdLit} || '|' || ('access_complete_blocked|' || encode(digest(((SELECT access_unverified_blockers FROM access_rollup)::text), 'sha256'), 'hex')), 'sha256'), 'hex'),\n    100\n  FROM access_gate\n  ON CONFLICT DO NOTHING\n  RETURNING id\n)\nSELECT\n  (SELECT COUNT(*) FROM ins_event) AS inserted,\n  (SELECT COUNT(*) FROM upd_client) AS updated,\n  (SELECT ready_to_deliver FROM upd_ready LIMIT 1) AS ready_to_deliver;\n`;\n\nreturn [{ json: { event: e, next_state: nextState, allowed_from: allowedFrom, sql } }];\n"
+      },
+      "id": "d63c57cd-7d81-431d-872f-90e9a5ac5966",
+      "name": "Normalize + SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{$json.sql}}"
+      },
+      "id": "db55b993-6003-4195-90de-73085e7fe06b",
+      "name": "Apply Event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json}}"
+      },
+      "id": "c25ad624-6712-4fbd-adca-233e6da37fe1",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        760,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize + SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize + SQL": {
+      "main": [
+        [
+          {
+            "node": "Apply Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Event": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

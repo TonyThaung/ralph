@@ -1,0 +1,91 @@
+{
+  "version": "1.0.0",
+  "states": {
+    "state.signed": {
+      "next": [
+        "state.intake_received"
+      ]
+    },
+    "state.intake_received": {
+      "next": [
+        "state.access_complete"
+      ]
+    },
+    "state.access_complete": {
+      "next": [
+        "state.tracking_verified"
+      ]
+    },
+    "state.tracking_verified": {
+      "next": [
+        "state.baseline_done"
+      ]
+    },
+    "state.baseline_done": {
+      "next": [
+        "state.roadmap_delivered"
+      ]
+    },
+    "state.roadmap_delivered": {
+      "next": [
+        "state.execution_started"
+      ]
+    },
+    "state.execution_started": {
+      "next": []
+    }
+  },
+  "events": {
+    "event.intake_received": {
+      "to": "state.intake_received"
+    },
+    "event.access_checklist_sent": {
+      "to": "state.intake_received"
+    },
+    "event.access_completed": {
+      "to": "state.access_complete"
+    },
+    "event.tracking_verification_completed": {
+      "to": "state.tracking_verified"
+    },
+    "event.baseline_snapshot_completed": {
+      "to": "state.baseline_done"
+    },
+    "event.roadmap_delivered": {
+      "to": "state.roadmap_delivered"
+    },
+    "event.execution_started": {
+      "to": "state.execution_started"
+    }
+  },
+  "access_items": {
+    "reminder_cadence_days": [
+      2,
+      4,
+      7
+    ],
+    "escalation_days": 10
+  },
+  "outbox": {
+    "lease_seconds": 300,
+    "backoff_base_seconds": 30,
+    "backoff_cap_seconds": 3600,
+    "backoff_jitter_seconds": 30,
+    "max_attempts": {
+      "email": 8,
+      "webhook": 10,
+      "pm_task": 12,
+      "internal_alert": 6
+    },
+    "priority": {
+      "internal_alert": 100,
+      "email": 80,
+      "pm_task": 60,
+      "webhook": 40
+    }
+  },
+  "metrics": {
+    "stuck_recovery_threshold": 3,
+    "access_overdue_days_threshold": 7
+  }
+}

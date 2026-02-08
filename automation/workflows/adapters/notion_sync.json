@@ -1,0 +1,96 @@
+{
+  "name": "adapter_notion_sync",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "f27ddca4-624f-4dc7-a266-cdd651a19c4b",
+      "name": "Execute Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH r AS (\n  SELECT external_object_id\n  FROM onboarding_external_refs\n  WHERE client_id='{{$json.client_id}}'::uuid\n    AND system='notion'\n    AND internal_object_type='{{$json.internal_object_type}}'\n    AND internal_object_id='{{$json.internal_object_id}}'\n)\nSELECT external_object_id FROM r\nUNION ALL\nSELECT NULL AS external_object_id WHERE NOT EXISTS (SELECT 1 FROM r);"
+      },
+      "id": "aed5dd85-2005-4711-be81-128d4cb84d9e",
+      "name": "Lookup External Ref",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const crypto = require('crypto');\n\nconst input = { ...$json };\nconst system = 'notion';\n\nconst existing = input.external_object_id || null;\nconst clientId = String(input.client_id || '');\nconst objType = String(input.internal_object_type || '');\nconst objId = String(input.internal_object_id || '');\n\n// Deterministic mock external id. Real adapters should replace this with an API upsert.\nconst scope = [system, clientId, objType, objId].join('|');\nconst hash = crypto.createHash('sha256').update(scope, 'utf8').digest('hex').slice(0, 32);\nconst external_object_id = existing || `${system}:mock:${hash}`;\n\nreturn [{ json: { ...input, external_object_id } }];\n"
+      },
+      "id": "fc7d33a1-c509-41ca-9b19-3721c118d41e",
+      "name": "Upsert Task",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO onboarding_external_refs (\n  client_id, system, internal_object_type, internal_object_id, external_object_id\n) VALUES (\n  '{{{$json.client_id}}}'::uuid,\n  'notion',\n  '{{$json.internal_object_type}}',\n  '{{$json.internal_object_id}}',\n  '{{$json.external_object_id}}'\n)\nON CONFLICT (client_id, system, internal_object_type, internal_object_id)\nDO UPDATE SET external_object_id=EXCLUDED.external_object_id, updated_at=now()\nRETURNING external_object_id;"
+      },
+      "id": "3f867355-752d-4a68-8ac7-e20166852d4e",
+      "name": "Save External Ref",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Execute Trigger": {
+      "main": [
+        [
+          {
+            "node": "Lookup External Ref",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup External Ref": {
+      "main": [
+        [
+          {
+            "node": "Upsert Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Task": {
+      "main": [
+        [
+          {
+            "node": "Save External Ref",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

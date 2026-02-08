@@ -1,0 +1,133 @@
+{
+  "name": "access_verify_webhook",
+  "nodes": [
+    {
+      "id": "c0a42485-ad7b-42f9-b667-81d8de216c99",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "onboarding/access/verify",
+        "httpMethod": "POST",
+        "options": {},
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "eacc9b84-efb2-489b-949f-3c8bb61b0a82",
+      "name": "Normalize Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $json.body || $json;\n\nconst clientId = data.client_id ? String(data.client_id).trim() : '';\nconst itemKey = data.item_key ? String(data.item_key).trim() : '';\nconst verifiedBy = data.verified_by ? String(data.verified_by).trim() : null;\n\nif (!clientId) throw new Error('client_id is required');\nif (!itemKey) throw new Error('item_key is required');\n\nif (!/^[a-z0-9_]+$/.test(itemKey)) {\n  throw new Error('item_key must match ^[a-z0-9_]+$');\n}\n\nreturn [{ json: { client_id: clientId, item_key: itemKey, verified_by: verifiedBy } }];\n"
+      }
+    },
+    {
+      "id": "508f03f9-a57f-45ad-b9e2-9e29de1d1239",
+      "name": "Build Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const nowIso = new Date().toISOString();\n\nreturn [{\n  json: {\n    event_id: null,\n    dedupe_key: null,\n    event_type: 'event.access_item_verified',\n    client_id: $json.client_id,\n    correlation_id: null,\n    source_type: 'external',\n    source: 'access_verify_webhook',\n    stable_source_id: `access_verify:${$json.client_id}:${$json.item_key}`,\n    occurred_at: nowIso,\n    received_at: nowIso,\n    event_schema_version: '1.0.0',\n    event_version: '1.0.0',\n    canonical_payload: { item_key: $json.item_key, verified_by: $json.verified_by || null },\n    payload: { item_key: $json.item_key, verified_by: $json.verified_by || null },\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "85c9b4b9-1860-4fe0-8f01-1009f08bbb21",
+      "name": "POST Orchestrator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
+        "method": "POST",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify($json)}}"
+      }
+    },
+    {
+      "id": "399898de-4255-4a0e-ae93-735d026e7707",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json}}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Request": {
+      "main": [
+        [
+          {
+            "node": "Build Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Event": {
+      "main": [
+        [
+          {
+            "node": "POST Orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

@@ -1,0 +1,126 @@
+{
+  "name": "roadmap_generator",
+  "nodes": [
+    {
+      "id": "d92e11b3-bb5a-4743-80fb-7992f34a4287",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "onboarding/roadmap/generate",
+        "httpMethod": "POST",
+        "options": {},
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "42e3dad4-d9b9-48c9-a692-9d75b525248b",
+      "name": "Normalize Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $json.body || $json;\n\nif (!data.client_id) {\n  throw new Error('client_id is required');\n}\n\nreturn [{\n  json: {\n    client_id: String(data.client_id),\n    correlation_id: data.correlation_id ? String(data.correlation_id) : null,\n    system: data.system ? String(data.system) : 'notion',\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "0fd24b6e-b3fd-4dc5-90b3-0381f459d15e",
+      "name": "Build PM Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const clientId = $json.client_id;\nconst system = $json.system;\n\n// This list should stay aligned with templates/task_keys.json (registry).\nconst tasks = [\n  { task_key: 'grant_ga4_access', title: 'Grant GA4 access', description: 'Add our agency email as a Viewer (or Editor) on your GA4 property.' },\n  { task_key: 'grant_gsc_access', title: 'Grant GSC access', description: 'Add our agency email as an Owner (preferred) or Full user in Search Console.' },\n  { task_key: 'kickoff_call', title: 'Schedule kickoff call', description: 'Pick a time for a 45 minute kickoff call.' },\n  { task_key: 'baseline_snapshot', title: 'Confirm baseline date', description: 'Confirm the date range we should use as your baseline.' },\n  { task_key: 'roadmap_delivery', title: 'Roadmap review', description: 'Review and approve the 30 to 90 day plan.' },\n];\n\nreturn tasks.map((t) => ({\n  json: {\n    client_id: clientId,\n    payload: {\n      payload_schema_version: '1.0.0',\n      system,\n      client_id: clientId,\n      internal_object_type: 'pm_task',\n      internal_object_id: `client:${clientId}:task:${t.task_key}`,\n      task_key: t.task_key,\n      action: 'upsert',\n      template_key: t.task_key,\n      title: t.title,\n      description: t.description,\n    }\n  }\n}));\n"
+      }
+    },
+    {
+      "id": "3a5236c2-3bfc-41b9-b94c-3f030d9a0943",
+      "name": "Insert Outbox (PM Tasks)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO onboarding_outbox (\n  event_id,\n  client_id,\n  kind,\n  payload,\n  outbox_payload_version,\n  status,\n  attempts,\n  next_retry_at,\n  side_effect_key,\n  priority\n)\nVALUES (\n  NULL::uuid,\n  '{{$json.client_id}}'::uuid,\n  'pm_task',\n  '{{$json.payload && JSON.stringify($json.payload).replace(/'/g, \"''\")}}'::jsonb,\n  '1.0.0',\n  'pending',\n  0,\n  now(),\n  encode(\n    digest(\n      'pm_task|' || '{{$json.payload.system}}' || '|' || '{{$json.client_id}}' || '|' || '{{$json.payload.internal_object_id}}' || '|upsert|' || '{{$json.payload.template_key}}',\n      'sha256'\n    ),\n    'hex'\n  ),\n  {{$env.PRIORITY_PM_TASK || 60}}\n)\nON CONFLICT DO NOTHING\nRETURNING id;"
+      }
+    },
+    {
+      "id": "f7d70dbc-6008-42f5-b320-7b23a28582d9",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json}}"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Request": {
+      "main": [
+        [
+          {
+            "node": "Build PM Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build PM Tasks": {
+      "main": [
+        [
+          {
+            "node": "Insert Outbox (PM Tasks)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Outbox (PM Tasks)": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

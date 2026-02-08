@@ -1,0 +1,287 @@
+{
+  "name": "access_confirm_webhook",
+  "nodes": [
+    {
+      "id": "070ddc29-b642-44a2-8464-0f1297c82a6c",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "path": "onboarding/access/confirm",
+        "httpMethod": "GET",
+        "options": {},
+        "responseMode": "responseNode"
+      }
+    },
+    {
+      "id": "9a728604-5b81-494f-a998-0b968d3e022c",
+      "name": "Normalize Token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const q = $json.query || {};\nconst token = q.token || $json.token || $json.tokenId || null;\n\nconst t = token ? String(token).trim() : '';\nconst uuidRe = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/;\n\nif (!t || !uuidRe.test(t)) {\n  return [{ json: { ok: false, error_code: 'bad_token', token: t } }];\n}\n\nreturn [{ json: { ok: true, token: t } }];\n"
+      }
+    },
+    {
+      "id": "dbec3ad1-4d27-49a2-b408-df85d150b913",
+      "name": "Token Valid?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "={{$json.ok}}",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.ok}}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "valid"
+            }
+          ]
+        },
+        "fallbackOutput": "invalid",
+        "options": {}
+      }
+    },
+    {
+      "id": "649c26b9-7c94-4ca1-9574-178a5d4b70c2",
+      "name": "Lookup Token (DB)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH tok AS (\n  SELECT\n    t.client_id,\n    t.item_key,\n    t.token,\n    t.expires_at,\n    t.used_at,\n    t.revoked_at,\n    c.client_name,\n    c.correlation_id\n  FROM onboarding_access_tokens t\n  JOIN onboarding_clients c ON c.id = t.client_id\n  WHERE t.token = '{{$node[\"Normalize Token\"].json.token}}'::uuid\n  LIMIT 1\n)\nSELECT\n  CASE WHEN EXISTS (SELECT 1 FROM tok) THEN true ELSE false END AS ok,\n  CASE\n    WHEN NOT EXISTS (SELECT 1 FROM tok) THEN 'not_found'\n    WHEN (SELECT revoked_at FROM tok) IS NOT NULL THEN 'revoked'\n    WHEN (SELECT expires_at FROM tok) <= now() THEN 'expired'\n    ELSE NULL\n  END AS error_code,\n  (SELECT client_id::text FROM tok) AS client_id,\n  (SELECT item_key FROM tok) AS item_key,\n  (SELECT token::text FROM tok) AS token,\n  (SELECT used_at FROM tok) AS used_at,\n  (SELECT client_name FROM tok) AS client_name,\n  (SELECT correlation_id FROM tok) AS correlation_id;\n"
+      }
+    },
+    {
+      "id": "86b793bf-a867-450f-b0ec-a5e3a27b9ed1",
+      "name": "Lookup OK?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "={{$json.error_code}}",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{$json.error_code}}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "string",
+                      "operation": "empty"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "ok"
+            }
+          ]
+        },
+        "fallbackOutput": "error",
+        "options": {}
+      }
+    },
+    {
+      "id": "312bbbae-53c3-4588-aadf-9d043b1d61e0",
+      "name": "Build HTML (Confirm)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $json[0] || $json;\n\nconst brandName = ($env.BRAND_NAME || 'SEO Onboarding').trim();\nconst brandColor = ($env.BRAND_COLOR || '#0f766e').trim();\nconst brandLogoUrl = String($env.BRAND_LOGO_URL || '').trim();\nconst instructionsUrl = String($env.ACCESS_INSTRUCTIONS_URL || '').trim();\n\nconst clientName = data.client_name || 'your account';\nconst itemKey = data.item_key || '';\nconst usedAt = data.used_at;\n\nconst itemLabelByKey = {\n  ga4_access: 'GA4 Access',\n  gsc_access: 'Search Console (GSC) Access',\n  gtm_access: 'Tag Manager (GTM) Access',\n  cms_access: 'CMS Access',\n  dns_access: 'DNS Access',\n};\nconst itemLabel = itemLabelByKey[itemKey] || itemKey;\n\nconst escapeHtml = (s) => String(s)\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/\"/g, '&quot;')\n  .replace(/'/g, '&#39;');\n\nconst logo = brandLogoUrl\n  ? `<img src=\"${escapeHtml(brandLogoUrl)}\" alt=\"${escapeHtml(brandName)}\" style=\"height:26px;vertical-align:middle;margin-right:10px;\" />`\n  : '';\n\nconst docBtn = instructionsUrl\n  ? `<a href=\"${escapeHtml(instructionsUrl)}\" style=\"display:inline-block;background:${escapeHtml(brandColor)};color:#fff;text-decoration:none;padding:12px 14px;border-radius:10px;font-weight:800;\">Open Access Instructions</a>`\n  : '';\n\nconst body = usedAt\n  ? `<p style=\"margin:0 0 10px;color:#111827;\"><strong>Already confirmed.</strong> This item was already marked done.</p>`\n  : `<p style=\"margin:0 0 10px;color:#111827;\">Click confirm once you have granted access.</p>\n     <form method=\"POST\" action=\"/webhook/onboarding/access/confirm/submit\" style=\"margin:16px 0 0;\">\n       <input type=\"hidden\" name=\"token\" value=\"${escapeHtml(data.token)}\" />\n       <button type=\"submit\" style=\"background:#111827;color:#fff;border:0;border-radius:12px;padding:14px 18px;font-weight:900;cursor:pointer;\">Confirm ${escapeHtml(itemLabel)} is Done</button>\n     </form>`;\n\nconst html = `<!doctype html>\n<html>\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n    <title>Confirm Access</title>\n  </head>\n  <body style=\"margin:0;padding:22px;background:#f4f7fb;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;\">\n    <div style=\"max-width:680px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;\">\n      <div style=\"padding:16px 18px;background:${escapeHtml(brandColor)};color:#fff;\">\n        <div style=\"font-weight:900;font-size:18px;\">${logo}${escapeHtml(brandName)}</div>\n        <div style=\"margin-top:6px;opacity:.95\">Confirm access for ${escapeHtml(clientName)}</div>\n      </div>\n      <div style=\"padding:18px;\">\n        <div style=\"font-size:18px;font-weight:900;color:#111827;\">${escapeHtml(itemLabel)}</div>\n        <div style=\"margin-top:12px;\">${body}</div>\n        <div style=\"margin-top:16px;\">${docBtn}</div>\n        <div style=\"margin-top:16px;color:#6b7280;font-size:12px;\">This confirms you granted access. It does not automatically verify permissions yet.</div>\n      </div>\n    </div>\n  </body>\n</html>`;\n\nreturn [{ json: { html } }];\n"
+      }
+    },
+    {
+      "id": "31836969-c5e0-4d57-9314-456a347221df",
+      "name": "Build HTML (Error)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const data = $json[0] || $json;\n\nconst brandName = ($env.BRAND_NAME || 'SEO Onboarding').trim();\nconst brandColor = ($env.BRAND_COLOR || '#0f766e').trim();\nconst instructionsUrl = String($env.ACCESS_INSTRUCTIONS_URL || '').trim();\n\nconst errorCode = data.error_code || 'invalid';\nconst msgByCode = {\n  bad_token: 'This link is invalid.',\n  not_found: 'This link is invalid.',\n  expired: 'This link has expired. Request a fresh access email.',\n  revoked: 'This link was revoked. Request a fresh access email.',\n};\nconst message = msgByCode[errorCode] || 'This link is invalid.';\n\nconst escapeHtml = (s) => String(s)\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/\"/g, '&quot;')\n  .replace(/'/g, '&#39;');\n\nconst docBtn = instructionsUrl\n  ? `<a href=\"${escapeHtml(instructionsUrl)}\" style=\"display:inline-block;background:${escapeHtml(brandColor)};color:#fff;text-decoration:none;padding:12px 14px;border-radius:10px;font-weight:800;\">Open Access Instructions</a>`\n  : '';\n\nconst html = `<!doctype html>\n<html>\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n    <title>Confirm Access</title>\n  </head>\n  <body style=\"margin:0;padding:22px;background:#f4f7fb;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;\">\n    <div style=\"max-width:680px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;\">\n      <div style=\"padding:16px 18px;background:${escapeHtml(brandColor)};color:#fff;\">\n        <div style=\"font-weight:900;font-size:18px;\">${escapeHtml(brandName)}</div>\n      </div>\n      <div style=\"padding:18px;\">\n        <div style=\"font-size:18px;font-weight:900;color:#111827;\">Cannot confirm</div>\n        <p style=\"margin:10px 0 0;color:#111827;\">${escapeHtml(message)}</p>\n        <div style=\"margin-top:16px;\">${docBtn}</div>\n      </div>\n    </div>\n  </body>\n</html>`;\n\nreturn [{ json: { html } }];\n"
+      }
+    },
+    {
+      "id": "a5be2e08-bf5e-4b53-87e5-284476d9f18a",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json.html}}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store, max-age=0"
+              },
+              {
+                "name": "Pragma",
+                "value": "no-cache"
+              },
+              {
+                "name": "X-Robots-Tag",
+                "value": "noindex, nofollow"
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Token": {
+      "main": [
+        [
+          {
+            "node": "Token Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Token Valid?": {
+      "main": [
+        [
+          {
+            "node": "Lookup Token (DB)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build HTML (Error)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup Token (DB)": {
+      "main": [
+        [
+          {
+            "node": "Lookup OK?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lookup OK?": {
+      "main": [
+        [
+          {
+            "node": "Build HTML (Confirm)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build HTML (Error)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HTML (Confirm)": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HTML (Error)": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

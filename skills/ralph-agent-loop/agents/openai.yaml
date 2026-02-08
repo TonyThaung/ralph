@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ralph Agent Loop"
+  short_description: "Operate the Ralph autonomous agent loop"
+  default_prompt: "Use $ralph-agent-loop to run Ralph with a PRD and adjust prompts."

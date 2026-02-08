@@ -1,0 +1,164 @@
+{
+  "name": "test_harness",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "a47e312a-14ae-490d-8bec-b188a8722067",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deterministic sample intake payload (no Node.js require() allowed)\nconst clientId = '00000000-0000-0000-0000-000000000001';\nconst payload = {\n  schema_version: '1.0.0',\n  state_machine_version: '1.0.0',\n  client_id: clientId,\n  correlation_id: 'test-correlation-0001',\n  client_name: 'Test Client',\n  current_state: 'state.signed',\n  state_entered_at: $now.toISO(),\n  primary_contact: { name: 'Test User', email: 'test@example.com' },\n  services_included: ['seo'],\n  locations: ['Test City'],\n  kpis: { lead_definition: 'Form submit', qualified_definition: 'SQL', target_cpa: 120 },\n  delivery_owner: { name: 'Test Owner', email: 'owner@example.com' },\n  scope_doc_url: 'https://docs.google.com/document/d/EXAMPLE',\n  billing_terms_summary: 'Monthly retainer',\n  deliverables: ['audit', 'roadmap', 'monthly_report'],\n};\nreturn [{ json: payload }];\n"
+      },
+      "id": "ac5a7488-3760-46af-bbaa-047fc19ab7bb",
+      "name": "Build Sample Intake",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/intake'}}",
+        "method": "POST",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}"
+      },
+      "id": "d5ab8054-c5b9-4c4f-b304-f904654ef131",
+      "name": "POST Intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "fe2b6d90-7117-4fe4-bf41-07f599279b4a",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT COUNT(*) FROM onboarding_clients WHERE id = '{{$node[\"Build Sample Intake\"].json.client_id}}'::uuid) AS clients,\n  (SELECT COUNT(*) FROM onboarding_access_items WHERE client_id = '{{$node[\"Build Sample Intake\"].json.client_id}}'::uuid) AS access_items,\n  (SELECT COUNT(*) FROM onboarding_events WHERE client_id = '{{$node[\"Build Sample Intake\"].json.client_id}}'::uuid) AS events,\n  (SELECT COUNT(*) FROM onboarding_outbox WHERE client_id = '{{$node[\"Build Sample Intake\"].json.client_id}}'::uuid) AS outbox\n;"
+      },
+      "id": "c3d27ae9-2d06-4c20-a98d-ff06eaaba7c5",
+      "name": "Check DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = ($json[0] || $json);\nconst n = (x) => Number(x ?? 0);\n\nif (n(row.clients) < 1) throw new Error('Client insert failed');\nif (n(row.access_items) < 1) throw new Error('Access items missing');\nif (n(row.events) < 1) throw new Error('Orchestrator event missing');\nif (n(row.outbox) < 1) throw new Error('Outbox not queued');\n\nreturn [{ json: { status: 'PASS', row } }];\n"
+      },
+      "id": "ee3068d0-5803-4ad5-a6b6-5eb7566aced6",
+      "name": "Assert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "Set INTAKE_URL env var to your n8n intake webhook URL before running."
+      },
+      "id": "e59aac9c-7840-4ff9-9b82-4052393810cd",
+      "name": "Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        440,
+        -200
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Build Sample Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Sample Intake": {
+      "main": [
+        [
+          {
+            "node": "POST Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Intake": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Check DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check DB": {
+      "main": [
+        [
+          {
+            "node": "Assert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

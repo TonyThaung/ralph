@@ -1,0 +1,818 @@
+{
+  "name": "notify_email_webhook",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "25bf950c-ec06-4f03-b09d-e9c294a47418",
+      "name": "Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH recovered AS (\n  UPDATE onboarding_outbox\n  SET status='pending', lock_owner=NULL, locked_at=NULL, lock_expires_at=NULL\n  WHERE status='sending' AND lock_expires_at < now()\n  RETURNING id\n), claimed AS (\n  UPDATE onboarding_outbox o\n  SET status='sending',\n      lock_owner='notify_email_webhook',\n      locked_at=now(),\n      lock_expires_at=now() + ((({{$env.LEASE_SECONDS || 300}})::int) * interval '1 second')\n  FROM (\n    SELECT o2.id\n    FROM onboarding_outbox o2\n    WHERE o2.status IN ('pending','failed')\n      AND (o2.next_retry_at IS NULL OR o2.next_retry_at <= now())\n    ORDER BY o2.priority DESC, o2.created_at ASC\n    LIMIT 25\n    FOR UPDATE SKIP LOCKED\n  ) s\n  WHERE o.id = s.id\n  RETURNING o.*\n)\nSELECT claimed.*, CASE WHEN claimed.kind='webhook' THEN encode(digest(COALESCE((claimed.payload->'body')::text,'null'),'sha256'),'hex') ELSE NULL END AS body_hash FROM claimed;"
+      },
+      "id": "a2371170-faa7-4cb2-a255-e25f210632b4",
+      "name": "Claim Outbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "// Postgres may return JSONB columns as strings. Normalize for downstream nodes.\nconst row = { ...$json };\n\nif (typeof row.payload === 'string') {\n  try {\n    row.payload = JSON.parse(row.payload);\n  } catch (e) {\n    // Leave as-is.\n  }\n}\n\n// Use a stable field name for DB writes so downstream node outputs (e.g. Gmail 'id')\n// never collide with the outbox row id.\nrow.outbox_id = String(row.id);\n\n// In runOnceForEachItem mode, return a plain object. n8n will wrap it as { json: ... }.\nreturn row;\n"
+      },
+      "id": "d8081317-2d77-4a62-9797-8ddfe0e8aead",
+      "name": "Parse Outbox Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "value1": "={{$json.outbox_payload_version}}",
+        "rules": [
+          {
+            "operation": "equal",
+            "value2": "1.0.0"
+          }
+        ]
+      },
+      "id": "e41c9a7b-bfac-45b2-9486-962756bcc848",
+      "name": "Switch Outbox Version",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE onboarding_outbox\nSET status='dead',\n    last_error='unknown outbox_payload_version ' || '{{$node[\"Parse Outbox Row\"].json.outbox_payload_version}}',\n    last_error_at=now(),\n    lock_owner=NULL,\n    locked_at=NULL,\n    lock_expires_at=NULL\nWHERE id={{$node[\"Parse Outbox Row\"].json.outbox_id}}\nRETURNING id, client_id, kind, status, attempts, last_error, event_id;"
+      },
+      "id": "1cef9033-d5d6-4acb-9c0e-006cdeab9ffb",
+      "name": "Mark Dead (Unknown Version)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build an internal_alert payload (no hashing in JS; hashing happens in SQL via pgcrypto)\nconst row = $json;\nconst severity = 'error';\nconst message = `Outbox dead (unknown outbox version): id=${row.id} kind=${row.kind} err=${row.last_error}`;\nconst sideEffectScope = `${severity}|${message}`;\n\nreturn [{\n  json: {\n    client_id: row.client_id,\n    event_id: row.event_id || null,\n    payload: {\n      kind: 'internal_alert',\n      severity,\n      message,\n      side_effect_scope: sideEffectScope,\n    },\n  },\n}];\n"
+      },
+      "id": "140b6b38-75fc-4a14-b362-f7cf8f01c7ba",
+      "name": "Build Dead Alert (Unknown Version)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO onboarding_outbox (event_id, client_id, kind, payload, outbox_payload_version, status, attempts, next_retry_at, side_effect_key, priority)\nSELECT\n  {{$json.event_id ? \"'\" + $json.event_id + \"'\" : 'NULL'}}::uuid,\n  '{{$json.client_id}}'::uuid,\n  'internal_alert',\n  '{{$json.payload && JSON.stringify($json.payload).replace(/'/g, \"''\")}}'::jsonb,\n  '1.0.0',\n  'pending',\n  0,\n  now(),\n  encode(digest('internal_alert|' || '{{$json.client_id}}' || '|' || (('{{$json.payload.side_effect_scope}}')), 'sha256'), 'hex'),\n  {{$env.PRIORITY_INTERNAL_ALERT || 100}}\nON CONFLICT DO NOTHING;"
+      },
+      "id": "d9c118e1-dfa9-49c4-8d43-70a2cb0eaf5e",
+      "name": "Queue Dead Alert (Unknown Version)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "value1": "={{$json.kind}}",
+        "rules": [
+          {
+            "operation": "equal",
+            "value2": "email"
+          },
+          {
+            "operation": "equal",
+            "value2": "webhook"
+          },
+          {
+            "operation": "equal",
+            "value2": "pm_task"
+          },
+          {
+            "operation": "equal",
+            "value2": "internal_alert"
+          }
+        ]
+      },
+      "id": "1029bf0f-2811-4866-87f7-4027cf24c535",
+      "name": "Switch Kind",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        1080,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{$json.payload.to}}",
+        "subject": "={{$json.payload.subject}}",
+        "message": "={{$json.payload.html}}",
+        "emailType": "html",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "19b7977d-fa46-44eb-949e-933f11534ee8",
+      "name": "Send Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1328,
+        -32
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: $node['Parse Outbox Row'].json }];\n"
+      },
+      "id": "eb18e87b-8a43-4c4b-9c60-14bca1a71957",
+      "name": "Compute Webhook Body Hash",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$node[\"Parse Outbox Row\"].json.payload.url}}",
+        "method": "POST",
+        "options": {
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{JSON.stringify({\n  'Idempotency-Key': $node['Parse Outbox Row'].json.side_effect_key,\n  'X-Correlation-Id': $node['Parse Outbox Row'].json.payload.correlation_id || '',\n  'X-Event-Id': ($node['Parse Outbox Row'].json.payload.event_id || $node['Parse Outbox Row'].json.payload.dedupe_key || ''),\n})}}",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify($node[\"Parse Outbox Row\"].json.payload.body)}}"
+      },
+      "id": "9da5ed8a-6c6d-48c0-b1e8-e5439659bb95",
+      "name": "Send Webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1560,
+        -20
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "value1": "={{$json.payload.system}}",
+        "rules": [
+          {
+            "operation": "equal",
+            "value2": "notion"
+          },
+          {
+            "operation": "equal",
+            "value2": "clickup"
+          },
+          {
+            "operation": "equal",
+            "value2": "asana"
+          }
+        ]
+      },
+      "id": "69d11647-b2e2-49ca-bff4-bfde1dd8c15a",
+      "name": "Route PM System",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": "={{$env.ADAPTER_NOTION_WORKFLOW_ID}}",
+        "options": {},
+        "mode": "each"
+      },
+      "id": "58935c7e-8c65-4e92-850c-4ceb9486b175",
+      "name": "Execute Notion Adapter",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        40
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "workflowId": "={{$env.ADAPTER_CLICKUP_WORKFLOW_ID}}",
+        "options": {},
+        "mode": "each"
+      },
+      "id": "ea54cefd-e30c-4b60-aa4f-a15eb11bd333",
+      "name": "Execute ClickUp Adapter",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        80
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "workflowId": "={{$env.ADAPTER_ASANA_WORKFLOW_ID}}",
+        "options": {},
+        "mode": "each"
+      },
+      "id": "e73a444d-bee4-4eb5-bab7-20773719cc18",
+      "name": "Execute Asana Adapter",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        120
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{$env.INTERNAL_ALERT_WEBHOOK || \"\"}}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "missing"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "present",
+          "ignoreCase": false
+        }
+      },
+      "id": "9ec85efb-0eee-4a1e-93d5-bd7b219c6bc1",
+      "name": "Has Internal Alert Webhook",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$env.INTERNAL_ALERT_WEBHOOK}}",
+        "method": "POST",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify($node[\"Parse Outbox Row\"].json.payload)}}"
+      },
+      "id": "c80b164a-d9d4-4dac-9294-43013c3e56d9",
+      "name": "Send Internal Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1560,
+        200
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "value1": "={{$json.error ? 'error' : 'ok'}}",
+        "rules": [
+          {
+            "operation": "equal",
+            "value2": "ok"
+          },
+          {
+            "operation": "equal",
+            "value2": "error"
+          }
+        ]
+      },
+      "id": "0ed8e08b-344a-4db7-8630-756e33a521e0",
+      "name": "Switch Result",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        1800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE onboarding_outbox\nSET status='sent',\n    sent_at=now(),\n    lock_owner=NULL,\n    locked_at=NULL,\n    lock_expires_at=NULL\nWHERE id={{$node[\"Parse Outbox Row\"].json.outbox_id}};"
+      },
+      "id": "82f3903e-d1a5-47cf-9aa2-3c19f6b61266",
+      "name": "Mark Sent",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE onboarding_outbox\nSET status = CASE\n      WHEN attempts + 1 >= CASE kind\n        WHEN 'email' THEN {{$env.MAX_ATTEMPTS_EMAIL || 8}}\n        WHEN 'webhook' THEN {{$env.MAX_ATTEMPTS_WEBHOOK || 10}}\n        WHEN 'pm_task' THEN {{$env.MAX_ATTEMPTS_PM_TASK || 12}}\n        WHEN 'internal_alert' THEN {{$env.MAX_ATTEMPTS_INTERNAL_ALERT || 6}}\n        ELSE 10\n      END THEN 'dead'\n      ELSE 'failed'\n    END,\n    attempts = attempts + 1,\n    next_retry_at = CASE\n      WHEN attempts + 1 >= CASE kind\n        WHEN 'email' THEN {{$env.MAX_ATTEMPTS_EMAIL || 8}}\n        WHEN 'webhook' THEN {{$env.MAX_ATTEMPTS_WEBHOOK || 10}}\n        WHEN 'pm_task' THEN {{$env.MAX_ATTEMPTS_PM_TASK || 12}}\n        WHEN 'internal_alert' THEN {{$env.MAX_ATTEMPTS_INTERNAL_ALERT || 6}}\n        ELSE 10\n      END THEN NULL\n      ELSE now() + (\n        (\n          LEAST(({{$env.BACKOFF_BASE_SECONDS || 30}}) * POWER(2, attempts + 1), {{$env.BACKOFF_CAP_SECONDS || 3600}})\n          + floor(random() * {{$env.BACKOFF_JITTER_SECONDS || 30}})\n        )::int || ' seconds'\n      )::interval\n    END,\n    last_error = '{{$json.error && $json.error.message ? $json.error.message.replace(/'/g, \"''\") : JSON.stringify($json.error).replace(/'/g, \"''\")}}',\n    last_error_at = now(),\n    lock_owner = NULL,\n    locked_at = NULL,\n    lock_expires_at = NULL\nWHERE id={{$node[\"Parse Outbox Row\"].json.outbox_id}}\nRETURNING id, client_id, kind, status, attempts, last_error, event_id;"
+      },
+      "id": "d5bf9c71-0d6c-4773-901f-ba777634fb65",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        2040,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "value1": "={{$json.status}}",
+        "rules": [
+          {
+            "operation": "equal",
+            "value2": "dead"
+          },
+          {
+            "operation": "equal",
+            "value2": "failed"
+          }
+        ]
+      },
+      "id": "66e957a1-8a29-4e98-9038-dee863ba69c3",
+      "name": "Switch Failure Status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        2280,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build an internal_alert payload (no hashing in JS; hashing happens in SQL via pgcrypto)\nconst row = $json;\nconst severity = 'error';\nconst message = `Outbox dead: id=${row.id} kind=${row.kind} attempts=${row.attempts} err=${row.last_error}`;\nconst sideEffectScope = `${severity}|${message}`;\n\nreturn [{\n  json: {\n    client_id: row.client_id,\n    event_id: row.event_id || null,\n    payload: {\n      kind: 'internal_alert',\n      severity,\n      message,\n      side_effect_scope: sideEffectScope,\n    },\n  },\n}];\n"
+      },
+      "id": "de61a324-2609-498f-bdff-933439d09659",
+      "name": "Build Dead Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        2520,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO onboarding_outbox (event_id, client_id, kind, payload, outbox_payload_version, status, attempts, next_retry_at, side_effect_key, priority)\nSELECT\n  {{$json.event_id ? \"'\" + $json.event_id + \"'\" : 'NULL'}}::uuid,\n  '{{$json.client_id}}'::uuid,\n  'internal_alert',\n  '{{$json.payload && JSON.stringify($json.payload).replace(/'/g, \"''\")}}'::jsonb,\n  '1.0.0',\n  'pending',\n  0,\n  now(),\n  encode(digest('internal_alert|' || '{{$json.client_id}}' || '|' || (('{{$json.payload.side_effect_scope}}')), 'sha256'), 'hex'),\n  {{$env.PRIORITY_INTERNAL_ALERT || 100}}\nON CONFLICT DO NOTHING;"
+      },
+      "id": "25b06ae7-ce67-4d93-9475-ee4f102b8242",
+      "name": "Queue Dead Alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        2760,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "// Build a branded, mobile-friendly HTML email.\n// Env vars:\n// - BRAND_NAME (default: Symplex Digital)\n// - BRAND_COLOR (default: #0f766e)\n// - BRAND_LOGO_URL (optional, public https URL)\n// - ACCESS_INSTRUCTIONS_URL (Google Doc)\n// - ACCESS_CONFIRM_BASE_URL (base URL for one-click confirm links; fallback N8N_BASE_URL)\n//\n// Token map is attached upstream:\n// - payload.access_item_keys: [\"ga4_access\", ...]\n// - payload.access_tokens: { \"ga4_access\": \"<uuid>\", ... }\n\nconst row = { ...$json };\nconst payload = { ...(row.payload || {}) };\n\nconst brandName = ($env.BRAND_NAME || 'Symplex Digital').trim();\nconst brandColor = ($env.BRAND_COLOR || '#0f766e').trim();\nconst logoUrl = String($env.BRAND_LOGO_URL || '').trim();\nconst instructionsUrl = String($env.ACCESS_INSTRUCTIONS_URL || '').trim();\nconst confirmBaseRaw = String($env.ACCESS_CONFIRM_BASE_URL || $env.N8N_BASE_URL || '').trim();\nconst confirmBase = confirmBaseRaw.replace(/\\/+$/, '');\n\nconst subject = String(payload.subject || 'SEO Onboarding');\nconst body = String(payload.body || '');\n\nconst escapeHtml = (s) => String(s)\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/\\\"/g, '&quot;')\n  .replace(/'/g, '&#39;');\n\nconst friendlyNameByKey = {\n  ga4_access: 'GA4 (Google Analytics 4)',\n  gsc_access: 'GSC (Google Search Console)',\n  gtm_access: 'GTM (Google Tag Manager)',\n  cms_access: 'CMS (Website Admin)',\n  dns_access: 'DNS (Domain Access)',\n};\n\nconst toItemKey = (label) => {\n  const s = String(label || '').trim().toLowerCase();\n  if (!s) return null;\n  if (s.includes('_access')) return s;\n  if (s === 'ga4') return 'ga4_access';\n  if (s === 'gsc') return 'gsc_access';\n  if (s === 'gtm') return 'gtm_access';\n  if (s === 'cms') return 'cms_access';\n  if (s === 'dns') return 'dns_access';\n  return null;\n};\n\n// Parse plain-text into paragraphs + bullet list.\nconst normalized = body.replace(/\\r\\n/g, '\\n');\nconst lines = normalized.split('\\n');\nlet htmlParts = [];\nlet inList = false;\n\nconst closeList = () => {\n  if (inList) {\n    htmlParts.push('</ul>');\n    inList = false;\n  }\n};\n\nfor (const line of lines) {\n  const trimmed = line.trim();\n\n  if (/^\\-\\s+/.test(trimmed)) {\n    if (!inList) {\n      htmlParts.push('<ul style=\"margin: 10px 0 16px 18px; padding: 0;\">');\n      inList = true;\n    }\n    htmlParts.push(`<li style=\"margin: 0 0 6px 0;\">${escapeHtml(trimmed.replace(/^\\-\\s+/, ''))}</li>`);\n    continue;\n  }\n\n  closeList();\n\n  if (!trimmed) {\n    htmlParts.push('<div style=\"height: 12px\"></div>');\n    continue;\n  }\n\n  htmlParts.push(`<div style=\"margin: 0 0 10px 0;\">${escapeHtml(line)}</div>`);\n}\n\ncloseList();\n\n// Access items + token map.\nconst tokenByKey = (payload.access_tokens && typeof payload.access_tokens === 'object') ? payload.access_tokens : {};\nlet itemKeys = Array.isArray(payload.access_item_keys) ? payload.access_item_keys.slice() : [];\n\n// Fallback if token upsert returned no keys for some reason.\nif (!itemKeys.length) {\n  const raw = payload.variables && payload.variables.access_items_list\n    ? String(payload.variables.access_items_list)\n    : '';\n  itemKeys = raw.split(',').map(toItemKey).filter(Boolean);\n}\n\nconst confirmUrlFor = (token) => {\n  if (!confirmBase || !token) return '';\n  return `${confirmBase}/webhook/onboarding/access/confirm?token=${encodeURIComponent(String(token))}`;\n};\n\nconst checklistRows = itemKeys.length\n  ? itemKeys.map((itemKey) => {\n      const token = tokenByKey[itemKey];\n      const confirmUrl = confirmUrlFor(token);\n      const itemLabel = friendlyNameByKey[itemKey] || itemKey;\n\n      const confirmHtml = (confirmUrl)\n        ? `<a href=\"${escapeHtml(confirmUrl)}\" style=\"display:inline-block;background:${escapeHtml(brandColor)};color:#ffffff;text-decoration:none;padding:10px 12px;border-radius:10px;font-weight:800;font-size:13px;\">Mark Done</a>`\n        : `<div style=\"font-size:12px;color:#6b7280;\">(link unavailable)</div>`;\n\n      return `\n        <tr>\n          <td style=\"padding:10px 12px;border-top:1px solid #e5e7eb;font-weight:700;\">${escapeHtml(itemLabel)}</td>\n          <td style=\"padding:10px 12px;border-top:1px solid #e5e7eb;\">\n            <div style=\"font-size:13px;line-height:1.35;\">\n              <div><strong>Preferred:</strong> Delegated invite</div>\n              <div style=\"color:#6b7280;\"><strong>OK:</strong> Password manager share</div>\n            </div>\n          </td>\n          <td style=\"padding:10px 12px;border-top:1px solid #e5e7eb; text-align:right; white-space:nowrap;\">\n            ${confirmHtml}\n          </td>\n        </tr>`;\n    }).join('')\n  : `\n      <tr>\n        <td style=\"padding:10px 12px;border-top:1px solid #e5e7eb;\" colspan=\"3\">No access items configured.</td>\n      </tr>`;\n\nconst checklistTable = `\n  <div style=\"margin: 14px 0 2px 0; font-size: 13px; font-weight: 800; letter-spacing: 0.02em; color:#111827;\">Access checklist</div>\n  <div style=\"font-size:12px;color:#6b7280;margin: 0 0 10px 0;\">After you grant access for an item, click <strong>Mark Done</strong> so we can stop reminders.</div>\n  <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:1px solid #e5e7eb;border-radius:12px;overflow:hidden;\">\n    <tr>\n      <th align=\"left\" style=\"padding:10px 12px;background:#f9fafb;font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#6b7280;\">Item</th>\n      <th align=\"left\" style=\"padding:10px 12px;background:#f9fafb;font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#6b7280;\">How to share</th>\n      <th align=\"right\" style=\"padding:10px 12px;background:#f9fafb;font-size:12px;text-transform:uppercase;letter-spacing:0.06em;color:#6b7280;\">Confirm</th>\n    </tr>\n    ${checklistRows}\n  </table>`;\n\nconst instructionsButton = instructionsUrl\n  ? `\n    <div style=\"margin: 16px 0 4px 0;\">\n      <a href=\"${escapeHtml(instructionsUrl)}\" style=\"display:inline-block;background:${escapeHtml(brandColor)};color:#ffffff;text-decoration:none;padding:12px 16px;border-radius:10px;font-weight:800;font-size:14px;\">Open Access Instructions</a>\n    </div>\n    <div style=\"font-size:12px;color:#6b7280;\">If the button does not work, open: ${escapeHtml(instructionsUrl)}</div>\n  `\n  : '';\n\nconst logoHtml = logoUrl\n  ? `<img src=\"${escapeHtml(logoUrl)}\" alt=\"${escapeHtml(brandName)}\" style=\"display:block;height:24px;max-width:220px;\" />`\n  : `<div style=\"font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;\">${escapeHtml(brandName)}</div>`;\n\nconst contentHtml = htmlParts.join('\\n');\n\npayload.html = `<!doctype html>\n<html>\n  <body style=\"margin:0;padding:0;background:#f4f7fb;\">\n    <table role=\"presentation\" width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"background:#f4f7fb;padding:24px 0;\">\n      <tr>\n        <td align=\"center\" style=\"padding:0 12px;\">\n          <table role=\"presentation\" width=\"620\" cellspacing=\"0\" cellpadding=\"0\" style=\"max-width:620px;width:100%;background:#ffffff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;\">\n            <tr>\n              <td style=\"padding:16px 22px;background:${escapeHtml(brandColor)};color:#ffffff;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;\">\n                ${logoHtml}\n                <div style=\"font-size:18px;font-weight:900;margin-top:10px;\">${escapeHtml(subject)}</div>\n              </td>\n            </tr>\n            <tr>\n              <td style=\"padding:20px 22px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.55;color:#111827;\">\n                ${contentHtml}\n                ${instructionsButton}\n                ${checklistTable}\n                <hr style=\"border:none;border-top:1px solid #e5e7eb;margin:18px 0;\" />\n                <div style=\"font-size:12px;color:#6b7280;\">Reply to this email if you want us to walk you through any step.</div>\n              </td>\n            </tr>\n          </table>\n          <div style=\"font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:12px;color:#6b7280;margin-top:10px;\">${escapeHtml(brandName)}</div>\n        </td>\n      </tr>\n    </table>\n  </body>\n</html>`;\n\nrow.payload = payload;\nreturn row;\n"
+      },
+      "id": "947ef0f3-e8e7-40bd-b23f-9c8b1086d8e6",
+      "name": "Build Styled Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -32
+      ]
+    },
+    {
+      "id": "03370ab5-5a7a-4dd9-8feb-fcdb24d6d6ec",
+      "name": "Upsert Access Tokens",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        -140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH items AS (\n  SELECT ai.item_key\n  FROM onboarding_access_items ai\n  WHERE ai.client_id = '{{$node[\"Parse Outbox Row\"].json.client_id}}'::uuid\n    AND ai.status IN ('missing','requested')\n    AND ai.client_confirmed_at IS NULL\n  ORDER BY ai.item_key\n), upsert AS (\n  INSERT INTO onboarding_access_tokens (client_id, item_key, expires_at)\n  SELECT\n    '{{$node[\"Parse Outbox Row\"].json.client_id}}'::uuid,\n    i.item_key,\n    now() + (( '{{$env.ACCESS_CONFIRM_TOKEN_TTL_DAYS || 30}} days')::interval)\n  FROM items i\n  ON CONFLICT (client_id, item_key) DO UPDATE\n  SET\n    token = CASE\n      WHEN onboarding_access_tokens.revoked_at IS NOT NULL THEN gen_random_uuid()\n      ELSE onboarding_access_tokens.token\n    END,\n    used_at = CASE\n      WHEN onboarding_access_tokens.revoked_at IS NOT NULL THEN NULL\n      ELSE onboarding_access_tokens.used_at\n    END,\n    revoked_at = CASE\n      WHEN onboarding_access_tokens.revoked_at IS NOT NULL THEN NULL\n      ELSE onboarding_access_tokens.revoked_at\n    END,\n    expires_at = CASE\n      WHEN onboarding_access_tokens.revoked_at IS NOT NULL THEN EXCLUDED.expires_at\n      WHEN onboarding_access_tokens.used_at IS NULL THEN GREATEST(onboarding_access_tokens.expires_at, EXCLUDED.expires_at)\n      ELSE onboarding_access_tokens.expires_at\n    END,\n    updated_at = now()\n  RETURNING item_key, token\n)\nSELECT\n  COALESCE(jsonb_object_agg(u.item_key, u.token::text) FILTER (WHERE u.item_key IS NOT NULL), '{}'::jsonb) AS token_by_item_key,\n  COALESCE(json_agg(u.item_key ORDER BY u.item_key) FILTER (WHERE u.item_key IS NOT NULL), '[]'::json) AS item_keys\nFROM (SELECT 1) s\nLEFT JOIN upsert u ON true;\n"
+      }
+    },
+    {
+      "id": "e49881fd-1e81-4e01-9242-9741701d7267",
+      "name": "Attach Access Tokens",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Merge token map from Postgres into the outbox payload.\nconst row = { ...$node['Parse Outbox Row'].json };\nconst res = $json[0] || $json;\n\nlet tokenByKey = res.token_by_item_key;\nlet itemKeys = res.item_keys;\n\n// Postgres may return JSON/JSONB columns as strings.\nif (typeof tokenByKey === 'string') {\n  try { tokenByKey = JSON.parse(tokenByKey); } catch (e) {}\n}\nif (typeof itemKeys === 'string') {\n  try { itemKeys = JSON.parse(itemKeys); } catch (e) {}\n}\n\nrow.payload = { ...(row.payload || {}) };\nrow.payload.access_item_keys = Array.isArray(itemKeys) ? itemKeys : [];\nrow.payload.access_tokens = (tokenByKey && typeof tokenByKey === 'object') ? tokenByKey : {};\n\nreturn [{ json: row }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule": {
+      "main": [
+        [
+          {
+            "node": "Claim Outbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Outbox": {
+      "main": [
+        [
+          {
+            "node": "Parse Outbox Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Outbox Row": {
+      "main": [
+        [
+          {
+            "node": "Switch Outbox Version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch Outbox Version": {
+      "main": [
+        [
+          {
+            "node": "Switch Kind",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Dead (Unknown Version)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Dead (Unknown Version)": {
+      "main": [
+        [
+          {
+            "node": "Build Dead Alert (Unknown Version)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Dead Alert (Unknown Version)": {
+      "main": [
+        [
+          {
+            "node": "Queue Dead Alert (Unknown Version)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Dead Alert (Unknown Version)": {
+      "main": [
+        []
+      ]
+    },
+    "Switch Kind": {
+      "main": [
+        [
+          {
+            "node": "Upsert Access Tokens",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Compute Webhook Body Hash",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route PM System",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Has Internal Alert Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Email": {
+      "main": [
+        [
+          {
+            "node": "Switch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Webhook Body Hash": {
+      "main": [
+        [
+          {
+            "node": "Send Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Webhook": {
+      "main": [
+        [
+          {
+            "node": "Switch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route PM System": {
+      "main": [
+        [
+          {
+            "node": "Execute Notion Adapter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute ClickUp Adapter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute Asana Adapter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Notion Adapter": {
+      "main": [
+        [
+          {
+            "node": "Switch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute ClickUp Adapter": {
+      "main": [
+        [
+          {
+            "node": "Switch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Asana Adapter": {
+      "main": [
+        [
+          {
+            "node": "Switch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Internal Alert": {
+      "main": [
+        [
+          {
+            "node": "Switch Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch Result": {
+      "main": [
+        [
+          {
+            "node": "Mark Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Sent": {
+      "main": [
+        []
+      ]
+    },
+    "Mark Failed": {
+      "main": [
+        [
+          {
+            "node": "Switch Failure Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch Failure Status": {
+      "main": [
+        [
+          {
+            "node": "Build Dead Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Build Dead Alert": {
+      "main": [
+        [
+          {
+            "node": "Queue Dead Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Dead Alert": {
+      "main": [
+        []
+      ]
+    },
+    "Build Styled Email": {
+      "main": [
+        [
+          {
+            "node": "Send Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Internal Alert Webhook": {
+      "main": [
+        [
+          {
+            "node": "Switch Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Internal Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Access Tokens": {
+      "main": [
+        [
+          {
+            "node": "Attach Access Tokens",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Access Tokens": {
+      "main": [
+        [
+          {
+            "node": "Build Styled Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}

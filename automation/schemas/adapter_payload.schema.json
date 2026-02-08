@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "PM Adapter Payload",
+  "type": "object",
+  "required": [
+    "adapter_payload_version",
+    "system",
+    "internal_object_type",
+    "internal_object_id",
+    "task_key",
+    "action",
+    "title"
+  ],
+  "properties": {
+    "adapter_payload_version": {
+      "type": "string"
+    },
+    "system": {
+      "type": "string",
+      "enum": [
+        "notion",
+        "clickup",
+        "asana"
+      ]
+    },
+    "internal_object_type": {
+      "type": "string",
+      "enum": [
+        "pm_task",
+        "pm_project",
+        "pm_section"
+      ]
+    },
+    "internal_object_id": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "task_key": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "create",
+        "update",
+        "upsert",
+        "complete"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "due_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "priority": {
+      "type": "string"
+    },
+    "payload": {
+      "type": "object"
+    }
+  }
+}

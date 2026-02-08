@@ -1,0 +1,7 @@
+{
+  "event": "onboarding_update",
+  "client_id": "{{client_id}}",
+  "state": "{{current_state}}",
+  "timestamp": "{{timestamp}}",
+  "data": {}
+}

@@ -1,0 +1,1161 @@
+{
+  "name": "seo_onboarding_e2e_runner",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "onboarding/e2e/run",
+        "httpMethod": "POST",
+        "options": {},
+        "responseMode": "responseNode"
+      },
+      "id": "629be070-a687-472d-8f7f-097cba376d28",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "seo-onboarding-e2e-run"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build an end-to-end test intake payload.\n// Uses env vars so this can run safely:\n// - TEST_EMAIL_TO (where test emails go)\n// - N8N_BASE_URL (optional)\n//\n// Optional request body:\n// { \"email\": \"you@domain.com\" }\n\nconst body = $json.body || {};\n\nconst uuidv4 = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {\n  const r = Math.random() * 16 | 0;\n  const v = c === 'x' ? r : (r & 0x3 | 0x8);\n  return v.toString(16);\n});\n\nconst clientId = uuidv4();\nconst correlationId = `e2e-${clientId.slice(0, 8)}`;\n\nconst email = String(body.email || $env.TEST_EMAIL_TO || 'test@example.com').trim().toLowerCase();\nconst nowIso = new Date().toISOString();\n\nreturn [{\n  json: {\n    test_id: `e2e-${Date.now()}`,\n\n    schema_version: '1.0.0',\n    state_machine_version: '1.0.0',\n\n    client_id: clientId,\n    correlation_id: correlationId,\n    client_name: `E2E Test Client ${clientId.slice(0, 8)}`,\n\n    primary_contact: {\n      name: 'E2E Test User',\n      email,\n    },\n\n    services_included: ['seo'],\n    locations: ['Test City'],\n    kpis: {\n      lead_definition: 'Form submit',\n      qualified_definition: 'SQL',\n      target_cpa: 120,\n    },\n\n    delivery_owner: {\n      name: 'E2E Owner',\n      email: String($env.TEST_OWNER_EMAIL || email).trim().toLowerCase(),\n    },\n\n    primary_domain: 'example.com',\n    scope_doc_url: String($env.ACCESS_INSTRUCTIONS_URL || 'https://docs.google.com/document/d/EXAMPLE').trim(),\n    billing_terms_summary: 'Monthly retainer',\n    deliverables: ['audit', 'roadmap', 'monthly_report'],\n\n\n    _created_at: nowIso,\n  }\n}];\n"
+      },
+      "id": "6d5923a3-f159-43e4-8b41-288e50e50ec8",
+      "name": "Build Test Intake",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/intake'}}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{JSON.stringify({'x-test-id': $node['Build Test Intake'].json.test_id})}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($node['Build Test Intake'].json) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "387d2827-dbbc-444c-90a9-6d7cf71dc645",
+      "name": "POST Intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "a9bb418a-7d14-41a2-a4a5-58f77212fe7d",
+      "name": "Wait (DB settle)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH c AS (\n  SELECT '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AS client_id\n)\nSELECT\n  (SELECT COUNT(*) FROM onboarding_clients WHERE id = (SELECT client_id FROM c)) AS clients,\n  (SELECT COUNT(*) FROM onboarding_access_items WHERE client_id = (SELECT client_id FROM c)) AS access_items,\n  (SELECT COUNT(*) FROM onboarding_events WHERE client_id = (SELECT client_id FROM c)) AS events,\n  (SELECT COUNT(*) FROM onboarding_outbox WHERE client_id = (SELECT client_id FROM c)) AS outbox,\n  (SELECT event_id::text FROM onboarding_events WHERE client_id = (SELECT client_id FROM c) ORDER BY id DESC LIMIT 1) AS last_event_id,\n  (SELECT id::text FROM onboarding_outbox WHERE client_id = (SELECT client_id FROM c) AND kind='email' ORDER BY created_at DESC LIMIT 1) AS last_email_outbox_id,\n  (\n    SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)\n    FROM (\n      SELECT\n        id::text AS id,\n        kind,\n        status,\n        outbox_payload_version,\n        attempts,\n        next_retry_at,\n        lock_owner,\n        lock_expires_at,\n        created_at,\n        sent_at,\n        last_error,\n        (payload->>'template_key') AS template_key\n      FROM onboarding_outbox\n      WHERE client_id = (SELECT client_id FROM c)\n      ORDER BY created_at DESC\n      LIMIT 20\n    ) t\n  ) AS outbox_rows;\n",
+        "additionalFields": {}
+      },
+      "id": "cdb7f3e1-3e2d-4408-8def-d0374a53f4ac",
+      "name": "Check DB (Baseline)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        960,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = ($json[0] || $json);\nconst n = (x) => Number(x ?? 0);\n\nif (n(row.clients) !== 1) throw new Error(`Expected 1 client row, got ${row.clients}`);\nif (n(row.access_items) < 5) throw new Error(`Expected >=5 access items, got ${row.access_items}`);\nif (n(row.events) < 1) throw new Error(`Expected >=1 event, got ${row.events}`);\nif (n(row.outbox) < 1) throw new Error(`Expected >=1 outbox row, got ${row.outbox}`);\nif (!row.last_event_id) throw new Error('Missing last_event_id');\n\nreturn [{ json: { status: 'PASS_BASELINE', baseline: row } }];\n"
+      },
+      "id": "5a61f89b-cd9d-4d57-93d2-db1bdcca371a",
+      "name": "Assert Baseline",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $node['Build Test Intake'].json;\nconst baseline = $node['Check DB (Baseline)'].json[0];\n\nreturn [{\n  json: {\n    event_id: baseline.last_event_id,\n    event_type: 'event.intake_received',\n    client_id: base.client_id,\n    correlation_id: base.correlation_id,\n    source_type: 'internal',\n    occurred_at: new Date().toISOString(),\n    received_at: new Date().toISOString(),\n    event_schema_version: '1.0.0',\n    event_version: '1.0.0',\n    payload: {\n      intake: true,\n      client_name: base.client_name,\n      primary_contact_name: base.primary_contact.name,\n      primary_contact_email: base.primary_contact.email,\n    },\n  }\n}];\n"
+      },
+      "id": "9804cb4d-ca7c-4224-a89e-ee591f822a25",
+      "name": "Build Replay Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{JSON.stringify({'x-test-id': $node['Build Test Intake'].json.test_id})}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($node['Build Replay Event'].json) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "b13a7b76-dcbc-4e26-ba36-9de996292f0c",
+      "name": "POST Orchestrator (Replay)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      },
+      "id": "8efe6c3f-5414-4672-9159-a4d1e5716fc9",
+      "name": "Wait (Replay settle)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        1920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH c AS (\n  SELECT '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AS client_id\n)\nSELECT\n  (SELECT COUNT(*) FROM onboarding_events WHERE client_id = (SELECT client_id FROM c)) AS events,\n  (SELECT COUNT(*) FROM onboarding_outbox WHERE client_id = (SELECT client_id FROM c)) AS outbox;\n",
+        "additionalFields": {}
+      },
+      "id": "471cf4c9-e6a3-4d19-8ec2-48fb273eb96b",
+      "name": "Check DB (After Replay)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const baseline = $node['Check DB (Baseline)'].json[0];\nconst after = ($json[0] || $json);\n\nif (Number(after.events) !== Number(baseline.events)) {\n  throw new Error(`Replay should not add events. Before=${baseline.events} After=${after.events}`);\n}\nif (Number(after.outbox) !== Number(baseline.outbox)) {\n  throw new Error(`Replay should not add outbox rows. Before=${baseline.outbox} After=${after.outbox}`);\n}\n\nreturn [{ json: { status: 'PASS_IDEMPOTENCY', after } }];\n"
+      },
+      "id": "aa08934c-0a9d-474a-bc80-68328196312a",
+      "name": "Assert Idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        2400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE onboarding_access_items\nSET due_at = now() - interval '1 minute',\n    escalation_at = now() + interval '10 days',\n    status = 'missing',\n    verified_at = NULL,\n    updated_at = now()\nWHERE client_id = '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid\n  AND item_key = 'ga4_access';\n",
+        "additionalFields": {}
+      },
+      "id": "a4fe6736-beb1-4c2f-a778-2516ab96c4f0",
+      "name": "Force Due (Reminder)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        2640,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH claimed_clients AS (\n  SELECT c.id AS client_id,\n         c.client_name,\n         c.primary_contact_name,\n         c.primary_contact_email,\n         c.correlation_id\n  FROM onboarding_clients c\n  WHERE c.id = '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid\n    AND EXISTS (\n      SELECT 1\n      FROM onboarding_access_items ai\n      WHERE ai.client_id = c.id\n        AND ai.status <> 'complete'\n        AND ai.verified_at IS NULL\n        AND ai.due_at <= now()\n    )\n  FOR UPDATE SKIP LOCKED\n), due_items AS (\n  SELECT ai.client_id, ai.item_key\n  FROM onboarding_access_items ai\n  JOIN claimed_clients cc ON cc.client_id = ai.client_id\n  WHERE ai.status <> 'complete'\n    AND ai.verified_at IS NULL\n    AND ai.due_at <= now()\n), updated_items AS (\n  UPDATE onboarding_access_items ai\n  SET reminder_count = ai.reminder_count + 1,\n      last_reminded_at = now(),\n      due_at = now() + (CASE\n        WHEN ai.reminder_count + 1 = 1 THEN interval '2 days'\n        WHEN ai.reminder_count + 1 = 2 THEN interval '4 days'\n        ELSE interval '7 days'\n      END),\n      updated_at = now()\n  FROM due_items di\n  WHERE ai.client_id = di.client_id\n    AND ai.item_key = di.item_key\n  RETURNING ai.client_id\n), missing_items AS (\n  SELECT ai.client_id,\n         array_agg(ai.item_key ORDER BY ai.item_key) AS item_keys,\n         max(ai.reminder_count) AS reminder_seq,\n         bool_or(ai.escalation_at <= now()) AS needs_escalation,\n         min(LEAST(COALESCE(ai.due_at, ai.escalation_at), COALESCE(ai.escalation_at, ai.due_at))) AS next_action_at\n  FROM onboarding_access_items ai\n  JOIN claimed_clients cc ON cc.client_id = ai.client_id\n  WHERE ai.status <> 'complete'\n    AND ai.verified_at IS NULL\n  GROUP BY ai.client_id\n), update_clients AS (\n  UPDATE onboarding_clients c\n  SET next_action_at = mi.next_action_at,\n      updated_at = now()\n  FROM missing_items mi\n  WHERE c.id = mi.client_id\n  RETURNING c.id\n), outbox_ins AS (\n  INSERT INTO onboarding_outbox (\n    event_id,\n    client_id,\n    kind,\n    payload,\n    outbox_payload_version,\n    status,\n    attempts,\n    next_retry_at,\n    side_effect_key,\n    priority\n  )\n  SELECT\n    NULL::uuid,\n    cc.client_id,\n    'email',\n    jsonb_build_object(\n      'kind', 'email',\n      'template_key', CASE WHEN mi.needs_escalation THEN 'access_escalation' ELSE 'access_reminder' END,\n      'to', COALESCE(cc.primary_contact_email, 'test@example.com'),\n      'subject', CASE WHEN mi.needs_escalation THEN ('Escalation: Access needed for ' || cc.client_name) ELSE ('Reminder: Access needed for ' || cc.client_name) END,\n      'body', (\n        'Hi ' || COALESCE(cc.primary_contact_name, 'there') || E'\n\n'\n        || 'We still need the following access items:' || E'\n'\n        || array_to_string(mi.item_keys, E'\n') || E'\n\n'\n        || 'Please grant access via delegated invites or your password manager.' || E'\n\n'\n        || 'Thanks,' || E'\n'\n        || 'SEO Onboarding Team' || E'\n'\n      ),\n      'variables', jsonb_build_object(\n        'client_name', cc.client_name,\n        'primary_contact_name', COALESCE(cc.primary_contact_name, 'there'),\n        'access_items_list', array_to_string(mi.item_keys, ', ')\n      ),\n      'correlation_id', cc.correlation_id,\n      'event_id', NULL,\n      'dedupe_key', NULL,\n      'reminder_seq', mi.reminder_seq,\n      'side_effect_scope', (\n        (CASE WHEN mi.needs_escalation THEN 'access_escalation' ELSE 'access_reminder' END)\n        || '|' || COALESCE(cc.primary_contact_email, 'test@example.com')\n        || '|' || mi.reminder_seq\n      )\n    ),\n    '1.0.0',\n    'pending',\n    0,\n    now(),\n    encode(\n      digest(\n        'email|' || cc.client_id::text || '|' || (\n          (CASE WHEN mi.needs_escalation THEN 'access_escalation' ELSE 'access_reminder' END)\n          || '|' || COALESCE(cc.primary_contact_email, 'test@example.com')\n          || '|' || mi.reminder_seq\n        ),\n        'sha256'\n      ),\n      'hex'\n    ),\n    80\n  FROM claimed_clients cc\n  JOIN missing_items mi ON mi.client_id = cc.client_id\n  ON CONFLICT DO NOTHING\n  RETURNING id\n)\nSELECT\n  (SELECT count(*) FROM outbox_ins) AS outbox_rows_inserted;\n",
+        "additionalFields": {}
+      },
+      "id": "0a9b2c95-7a86-4761-8bf3-578d307ff6b2",
+      "name": "Run Reminder Processor",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        2880,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH c AS (\n  SELECT '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AS client_id\n)\nSELECT\n  (SELECT reminder_count FROM onboarding_access_items WHERE client_id = (SELECT client_id FROM c) AND item_key='ga4_access') AS ga4_reminder_count,\n  (SELECT due_at FROM onboarding_access_items WHERE client_id = (SELECT client_id FROM c) AND item_key='ga4_access') AS ga4_due_at,\n  (SELECT escalation_at FROM onboarding_access_items WHERE client_id = (SELECT client_id FROM c) AND item_key='ga4_access') AS ga4_escalation_at,\n  (SELECT (payload->>'template_key') FROM onboarding_outbox WHERE client_id = (SELECT client_id FROM c) AND kind='email' ORDER BY created_at DESC LIMIT 1) AS last_email_template_key;\n",
+        "additionalFields": {}
+      },
+      "id": "ef9e1282-060c-442e-bf5a-87ab1d573646",
+      "name": "Check Reminder Cadence",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = ($json[0] || $json);\nif (Number(row.ga4_reminder_count) < 1) throw new Error('Reminder did not increment reminder_count');\nif (!row.ga4_due_at) throw new Error('Reminder did not set due_at');\nif (!row.ga4_escalation_at) throw new Error('Missing escalation_at');\nif (String(row.last_email_template_key || '') !== 'access_reminder') {\n  throw new Error(`Expected access_reminder email, got ${row.last_email_template_key}`);\n}\nreturn [{ json: { status: 'PASS_REMINDER', row } }];\n"
+      },
+      "id": "180c5e58-8da6-4134-af30-1a807fa931a3",
+      "name": "Assert Reminder Cadence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        3360,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO onboarding_outbox (\n  event_id,\n  client_id,\n  kind,\n  payload,\n  outbox_payload_version,\n  status,\n  attempts,\n  next_retry_at,\n  side_effect_key,\n  priority\n)\nSELECT\n  NULL::uuid,\n  '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid,\n  'email',\n  jsonb_build_object(\n    'kind','email',\n    'template_key','access_request',\n    'to', '{{$node[\"Build Test Intake\"].json.primary_contact.email}}',\n    'subject', 'E2E: unknown outbox version',\n    'body', 'This should be dead-lettered (unknown version).',\n    'variables', jsonb_build_object(\n      'client_name', '{{$node[\"Build Test Intake\"].json.client_name}}',\n      'primary_contact_name', 'E2E Test User',\n      'access_items_list', 'GA4'\n    ),\n    'correlation_id', '{{$node[\"Build Test Intake\"].json.correlation_id}}',\n    'event_id', NULL,\n    'dedupe_key', NULL,\n    'side_effect_scope', ('e2e_unknown_version|' || '{{$node[\"Build Test Intake\"].json.primary_contact.email}}')\n  ),\n  '9.9.9',\n  'pending',\n  0,\n  now(),\n  encode(digest('email|' || '{{$node[\"Build Test Intake\"].json.client_id}}' || '|' || ('e2e_unknown_version|' || '{{$node[\"Build Test Intake\"].json.primary_contact.email}}'), 'sha256'), 'hex'),\n  5\nON CONFLICT DO NOTHING;\n",
+        "additionalFields": {}
+      },
+      "id": "0ee9855e-d790-415a-a8ce-e199381c59d2",
+      "name": "Insert Unknown Outbox Version",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 130,
+        "unit": "seconds"
+      },
+      "id": "d2d7b73f-5759-45e9-80a3-95b0b59f3210",
+      "name": "Wait (Notify schedule fallback)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        3840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH c AS (\n  SELECT '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AS client_id\n)\nSELECT\n  (\n    SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json)\n    FROM (\n      SELECT\n        id::text AS id,\n        kind,\n        status,\n        outbox_payload_version,\n        attempts,\n        created_at,\n        sent_at,\n        (payload->>'template_key') AS template_key,\n        (payload->>'system') AS system,\n        (payload->>'internal_object_id') AS internal_object_id,\n        (payload->>'task_key') AS task_key,\n        last_error\n      FROM onboarding_outbox\n      WHERE client_id = (SELECT client_id FROM c)\n      ORDER BY created_at ASC\n    ) t\n  ) AS outbox_rows,\n  (SELECT COUNT(*)::int FROM onboarding_external_refs WHERE client_id = (SELECT client_id FROM c)) AS external_refs;",
+        "additionalFields": {}
+      },
+      "id": "a521b5e8-2ace-46b3-b6c0-d559ce13834e",
+      "name": "Check Outbox (Final)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        4080,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = ($json[0] || $json);\nconst rows = row.outbox_rows || [];\n\nconst byKind = (k) => rows.filter(r => r.kind === k);\nconst byTpl = (tpl) => rows.filter(r => r.kind === 'email' && r.template_key === tpl);\n\n// Emails\nconst accessReq = byTpl('access_request');\nif (!accessReq.length) throw new Error('Missing access_request outbox row');\nif (!accessReq.some(r => r.status === 'sent')) throw new Error('access_request not sent yet');\n\nconst reminder = byTpl('access_reminder');\nif (!reminder.length) throw new Error('Missing access_reminder outbox row');\nif (!reminder.some(r => r.status === 'sent')) throw new Error('access_reminder not sent yet');\n\n// PM tasks\nconst pm = byKind('pm_task');\nif (pm.length < 5) throw new Error(`Expected >=5 pm_task rows, got ${pm.length}`);\nif (!pm.every(r => r.status === 'sent')) throw new Error('Not all pm_task rows are sent');\n\n// Unknown outbox version dead-letter\nconst unknown = rows.filter(r => r.outbox_payload_version === '9.9.9');\nif (!unknown.length) throw new Error('Missing unknown-version outbox row');\nif (!unknown.some(r => r.status === 'dead')) throw new Error('Unknown-version row not dead-lettered');\n\n// Internal alert existence (may remain pending until next notify tick)\nconst alerts = byKind('internal_alert');\nif (!alerts.length) throw new Error('Expected at least 1 internal_alert row');\nif (!alerts.every(r => ['pending','sent','failed','dead'].includes(r.status))) {\n  throw new Error('internal_alert has unexpected status');\n}\n\n// External refs should exist if pm_task adapters ran.\nif (Number(row.external_refs || 0) < 5) throw new Error(`Expected >=5 external_refs, got ${row.external_refs}`);\n\nreturn [{ json: { status: 'PASS_FINAL', outbox_rows: rows, external_refs: row.external_refs } }];"
+      },
+      "id": "2732c490-8785-4dc0-899d-8d76581e3051",
+      "name": "Assert Final",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        4320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=DO $$\nDECLARE cid uuid := '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid;\nBEGIN\n  DELETE FROM baseline_snapshots WHERE client_id = cid;\n  DELETE FROM onboarding_external_refs WHERE client_id = cid;\n  DELETE FROM onboarding_outbox WHERE client_id = cid;\n  DELETE FROM onboarding_events WHERE client_id = cid;\n  DELETE FROM onboarding_access_tokens WHERE client_id = '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid;\n\nDELETE FROM onboarding_access_items WHERE client_id = cid;\n  DELETE FROM onboarding_clients WHERE id = cid;\nEND $$;\n",
+        "additionalFields": {}
+      },
+      "id": "4d31f061-8dfa-4081-8f84-3981fb66409d",
+      "name": "Cleanup Test Data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        4560,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "J058JSnszpzJULRZ",
+          "name": "seo_onboarding_postgres_ssl_disable"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json}}"
+      },
+      "id": "18116c08-7050-4507-8981-9bcd295f9501",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        4800,
+        0
+      ]
+    },
+    {
+      "id": "dae0020e-7637-487c-af68-0653e7ef008d",
+      "name": "Has Notify Workflow ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3820,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{!!$env.NOTIFY_WORKFLOW_ID}}",
+              "operation": "isTrue"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ebb7e9f5-c91d-489f-919b-3d3166be6299",
+      "name": "Execute Notify Now (1)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        4060,
+        -60
+      ],
+      "parameters": {
+        "workflowId": "={{$env.NOTIFY_WORKFLOW_ID}}",
+        "options": {},
+        "mode": "each"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "7789c69c-8ac1-4f31-9ce7-6c0fd97db1d0",
+      "name": "Execute Notify Now (2)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
+      "position": [
+        4300,
+        -60
+      ],
+      "parameters": {
+        "workflowId": "={{$env.NOTIFY_WORKFLOW_ID}}",
+        "options": {},
+        "mode": "each"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "57a13bd5-6f69-4814-ac69-793950dcd12c",
+      "name": "Return Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Build a stable webhook response payload.\nconst clientId = $node['Build Test Intake'].json.client_id;\n\nconst baseline = $node['Check DB (Baseline)'].json;\nconst finalOutbox = $node['Check Outbox (Final)'].json;\n\nreturn [{\n  json: {\n    status: 'PASS',\n    client_id: clientId,\n    baseline_counts: baseline,\n    final_outbox: finalOutbox,\n    note: 'If NOTIFY_WORKFLOW_ID is set, notify workflow was executed twice for determinism. Otherwise, we waited for the scheduled notify run.',\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "85b1cd05-470d-48e1-92cc-17a979ea6c17",
+      "name": "Build Invalid Transition Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const clientId = $node['Build Test Intake'].json.client_id;\nconst corr = $node['Build Test Intake'].json.correlation_id;\n\nreturn [{\n  json: {\n    event_id: (globalThis.crypto && crypto.randomUUID) ? crypto.randomUUID() : '00000000-0000-0000-0000-000000000099',\n    event_type: 'event.baseline_snapshot_completed',\n    client_id: clientId,\n    correlation_id: corr,\n    source_type: 'internal',\n    occurred_at: new Date().toISOString(),\n    received_at: new Date().toISOString(),\n    event_schema_version: '1.0.0',\n    event_version: '1.0.0',\n    payload: {\n      note: 'E2E invalid transition test (baseline_snapshot_completed before tracking_verified)'\n    },\n  }\n}];"
+      }
+    },
+    {
+      "id": "697f56b0-bf89-4868-b831-0fe7265cd021",
+      "name": "POST Orchestrator (Invalid Transition)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2880,
+        0
+      ],
+      "parameters": {
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
+        "method": "POST",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}",
+        "sendHeaders": true
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "e204c524-a2db-490b-accb-62f97f8e6a7b",
+      "name": "Wait (Invalid settle)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        3120,
+        0
+      ],
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "21c87a76-5fce-416b-a842-3515857701ea",
+      "name": "Insert PM Tasks (Outbox)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH c AS (\n  SELECT '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AS client_id\n), tasks AS (\n  SELECT * FROM (VALUES\n    ('grant_ga4_access','Grant GA4 access','Add our agency email as a Viewer (or Editor) on your GA4 property.'),\n    ('grant_gsc_access','Grant GSC access','Add our agency email as an Owner (preferred) or Full user in Search Console.'),\n    ('kickoff_call','Schedule kickoff call','Pick a time for a 45 minute kickoff call.'),\n    ('baseline_snapshot','Confirm baseline date','Confirm the date range we should use as your baseline.'),\n    ('roadmap_delivery','Roadmap review','Review and approve the 30-90 day plan.')\n  ) AS t(task_key, title, description)\n), ins AS (\n  INSERT INTO onboarding_outbox (\n    event_id,\n    client_id,\n    kind,\n    payload,\n    outbox_payload_version,\n    status,\n    attempts,\n    next_retry_at,\n    side_effect_key,\n    priority\n  )\n  SELECT\n    NULL::uuid,\n    (SELECT client_id FROM c),\n    'pm_task',\n    jsonb_build_object(\n      'payload_schema_version','1.0.0',\n      'system','notion',\n      'client_id',(SELECT client_id FROM c)::text,\n      'internal_object_type','pm_task',\n      'internal_object_id', ('client:' || (SELECT client_id FROM c)::text || ':task:' || t.task_key),\n      'task_key', t.task_key,\n      'action','upsert',\n      'template_key', t.task_key,\n      'title', t.title,\n      'description', t.description\n    ),\n    '1.0.0',\n    'pending',\n    0,\n    now(),\n    encode(\n      digest(\n        'pm_task|' || 'notion' || '|' || (SELECT client_id FROM c)::text || '|' ||\n        ('client:' || (SELECT client_id FROM c)::text || ':task:' || t.task_key) || '|upsert|' || t.task_key,\n        'sha256'\n      ),\n      'hex'\n    ),\n    {{$env.PRIORITY_PM_TASK || 60}}\n  FROM tasks t\n  ON CONFLICT DO NOTHING\n  RETURNING id\n)\nSELECT count(*)::int AS pm_task_outbox_inserted FROM ins;"
+      }
+    },
+    {
+      "id": "921fa79a-37c0-49dd-8132-d7127a6a38a6",
+      "name": "Get Access Tokens (All)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        3600,
+        -140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT item_key, token::text AS token\nFROM onboarding_access_tokens\nWHERE client_id = '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid\nORDER BY item_key;"
+      }
+    },
+    {
+      "id": "c78e0359-448a-4dc5-ae10-b33e7d2aa740",
+      "name": "Build Confirm URLs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3840,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const baseRaw = String($env.ACCESS_CONFIRM_BASE_URL || $env.N8N_BASE_URL || 'http://localhost:5678').trim();\nconst base = baseRaw.replace(/\\/+$/, '');\n\nreturn [{\n  json: {\n    item_key: $json.item_key,\n    token: $json.token,\n    confirm_get_url: `${base}/webhook/onboarding/access/confirm?token=${encodeURIComponent(String($json.token))}`,\n    confirm_post_url: `${base}/webhook/onboarding/access/confirm/submit`,\n    verify_post_url: `${base}/webhook/onboarding/access/verify`,\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "9ae72be1-ffcf-4495-8217-09fa79a0728d",
+      "name": "GET Confirm (Mark Done)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        4080,
+        -140
+      ],
+      "parameters": {
+        "url": "={{$json.confirm_get_url}}",
+        "method": "GET",
+        "options": {
+          "timeout": 20000
+        },
+        "sendQuery": false
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "c4786c04-8143-42eb-bacf-4551ec9f582e",
+      "name": "Check Scanner Safety (After GET)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        4400,
+        -300
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT\n  (SELECT used_at IS NOT NULL FROM onboarding_access_tokens WHERE client_id='{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AND item_key='{{$json.item_key}}') AS token_used,\n  (SELECT client_confirmed_at IS NOT NULL FROM onboarding_access_items WHERE client_id='{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AND item_key='{{$json.item_key}}') AS item_client_confirmed,\n  (SELECT verified_at IS NOT NULL FROM onboarding_access_items WHERE client_id='{{$node[\"Build Test Intake\"].json.client_id}}'::uuid AND item_key='{{$json.item_key}}') AS item_verified;\n"
+      }
+    },
+    {
+      "id": "87b0dd07-e050-46b2-9c3b-b6f4f032c8df",
+      "name": "Assert Scanner Safety (After GET)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4720,
+        -300
+      ],
+      "parameters": {
+        "jsCode": "const row = ($json[0] || $json);\n// After GET confirm page, nothing should be marked used/confirmed/verified.\nif (row.token_used) throw new Error('Scanner safety failed: token_used=true after GET');\nif (row.item_client_confirmed) throw new Error('Scanner safety failed: item_client_confirmed=true after GET');\nif (row.item_verified) throw new Error('Scanner safety failed: item_verified=true after GET');\nreturn [{ json: { status: 'PASS_SCANNER_SAFETY_GET', row } }];\n"
+      }
+    },
+    {
+      "id": "0e79ea2e-96f2-4172-b1d4-b468516b551f",
+      "name": "POST Confirm (Submit)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        4400,
+        -140
+      ],
+      "parameters": {
+        "url": "={{$json.confirm_post_url}}",
+        "method": "POST",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "token",
+              "value": "={{$json.token}}"
+            }
+          ]
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "ab54cf56-35d3-4ef2-8371-57ec38a7176c",
+      "name": "POST Verify Access Item",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        4720,
+        -140
+      ],
+      "parameters": {
+        "url": "={{$json.verify_post_url}}",
+        "method": "POST",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{JSON.stringify({client_id: $node[\"Build Test Intake\"].json.client_id, item_key: $json.item_key})}}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "5ea25bdb-f24b-4ca5-b707-90cd300dd242",
+      "name": "Wait (Confirm settle)",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        4320,
+        -140
+      ],
+      "parameters": {
+        "amount": 2,
+        "unit": "seconds"
+      }
+    },
+    {
+      "id": "095587c3-aca2-4baa-89fb-3fb6c2ab95d2",
+      "name": "Check Access Items Complete",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        4560,
+        -140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT\n  COUNT(*) FILTER (WHERE status='verified' AND verified_at IS NOT NULL) AS verified_count,\n  COUNT(*) AS total_count\nFROM onboarding_access_items\nWHERE client_id = '{{$node[\"Build Test Intake\"].json.client_id}}'::uuid;"
+      }
+    },
+    {
+      "id": "54d28b5a-b123-42a4-a32f-cbad8829bb8a",
+      "name": "Assert Access Completed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const row = ($json[0] || $json);\nconst verified = Number(row.verified_count || 0);\nconst total = Number(row.total_count || 0);\nif (total < 1) throw new Error('No access items found');\nif (verified !== total) throw new Error(`Expected all access items verified. verified=${verified} total=${total}`);\nreturn [{ json: { status: 'PASS_ACCESS_VERIFIED', row } }];\n"
+      }
+    },
+    {
+      "id": "d1cd91f9-91ab-4e89-9409-2e3e266f3188",
+      "name": "Check Client State (Access Complete)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        5040,
+        -140
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT current_state\nFROM onboarding_clients\nWHERE id='{{$node[\"Build Test Intake\"].json.client_id}}'::uuid;"
+      }
+    },
+    {
+      "id": "029617b3-9159-4465-b695-41a1662dd623",
+      "name": "Assert State Access Complete",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const row = ($json[0] || $json);\nif (String(row.current_state || '') !== 'state.access_complete') {\n  throw new Error(`Expected state.access_complete, got ${row.current_state}`);\n}\nreturn [{ json: { status: 'PASS_STATE_ACCESS_COMPLETE', row } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Build Test Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Test Intake": {
+      "main": [
+        [
+          {
+            "node": "POST Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Intake": {
+      "main": [
+        [
+          {
+            "node": "Wait (DB settle)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (DB settle)": {
+      "main": [
+        [
+          {
+            "node": "Check DB (Baseline)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check DB (Baseline)": {
+      "main": [
+        [
+          {
+            "node": "Assert Baseline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assert Baseline": {
+      "main": [
+        [
+          {
+            "node": "Build Replay Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Replay Event": {
+      "main": [
+        [
+          {
+            "node": "POST Orchestrator (Replay)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Orchestrator (Replay)": {
+      "main": [
+        [
+          {
+            "node": "Wait (Replay settle)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Replay settle)": {
+      "main": [
+        [
+          {
+            "node": "Check DB (After Replay)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check DB (After Replay)": {
+      "main": [
+        [
+          {
+            "node": "Assert Idempotency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assert Idempotency": {
+      "main": [
+        [
+          {
+            "node": "Build Invalid Transition Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Force Due (Reminder)": {
+      "main": [
+        [
+          {
+            "node": "Run Reminder Processor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Reminder Processor": {
+      "main": [
+        [
+          {
+            "node": "Check Reminder Cadence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Reminder Cadence": {
+      "main": [
+        [
+          {
+            "node": "Assert Reminder Cadence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assert Reminder Cadence": {
+      "main": [
+        [
+          {
+            "node": "Insert PM Tasks (Outbox)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Unknown Outbox Version": {
+      "main": [
+        [
+          {
+            "node": "Has Notify Workflow ID?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Notify schedule)": {
+      "main": [
+        [
+          {
+            "node": "Get Access Tokens (All)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Outbox (Final)": {
+      "main": [
+        [
+          {
+            "node": "Assert Final",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assert Final": {
+      "main": [
+        [
+          {
+            "node": "Cleanup Test Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cleanup Test Data": {
+      "main": [
+        [
+          {
+            "node": "Return Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Notify Workflow ID?": {
+      "main": [
+        [
+          {
+            "node": "Execute Notify Now (1)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait (Notify schedule fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Notify Now (1)": {
+      "main": [
+        [
+          {
+            "node": "Execute Notify Now (2)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Notify Now (2)": {
+      "main": [
+        [
+          {
+            "node": "Get Access Tokens (All)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Notify schedule fallback)": {
+      "main": [
+        [
+          {
+            "node": "Get Access Tokens (All)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Return Summary": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Invalid Transition Event": {
+      "main": [
+        [
+          {
+            "node": "POST Orchestrator (Invalid Transition)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Orchestrator (Invalid Transition)": {
+      "main": [
+        [
+          {
+            "node": "Wait (Invalid settle)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Invalid settle)": {
+      "main": [
+        [
+          {
+            "node": "Force Due (Reminder)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert PM Tasks (Outbox)": {
+      "main": [
+        [
+          {
+            "node": "Insert Unknown Outbox Version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Access Tokens (All)": {
+      "main": [
+        [
+          {
+            "node": "Build Confirm URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Confirm URLs": {
+      "main": [
+        [
+          {
+            "node": "GET Confirm (Mark Done)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET Confirm (Mark Done)": {
+      "main": [
+        [
+          {
+            "node": "Check Scanner Safety (After GET)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait (Confirm settle)": {
+      "main": [
+        [
+          {
+            "node": "Check Access Items Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Access Items Complete": {
+      "main": [
+        [
+          {
+            "node": "Assert Access Completed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assert Access Completed": {
+      "main": [
+        [
+          {
+            "node": "Check Client State (Access Complete)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Client State (Access Complete)": {
+      "main": [
+        [
+          {
+            "node": "Assert State Access Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assert State Access Complete": {
+      "main": [
+        [
+          {
+            "node": "Check Outbox (Final)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Confirm (Submit)": {
+      "main": [
+        [
+          {
+            "node": "POST Verify Access Item",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Verify Access Item": {
+      "main": [
+        [
+          {
+            "node": "Wait (Confirm settle)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Scanner Safety (After GET)": {
+      "main": [
+        [
+          {
+            "node": "Assert Scanner Safety (After GET)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assert Scanner Safety (After GET)": {
+      "main": [
+        [
+          {
+            "node": "POST Confirm (Submit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true
+  },
+  "versionId": "1"
+}

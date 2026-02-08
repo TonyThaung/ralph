@@ -1,0 +1,207 @@
+{
+  "name": "intake_webhook",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "onboarding/intake",
+        "httpMethod": "POST",
+        "options": {},
+        "responseMode": "responseNode"
+      },
+      "id": "a07d70cf-c8c5-4ff4-a5a0-30793572bf46",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "seo-onboarding-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize intake payload and ensure versions exist (no Node.js require() allowed)\nconst data = $json.body || $json;\nconst now = new Date();\n\nif (!data.schema_version) data.schema_version = '1.0.0';\nif (!data.state_machine_version) data.state_machine_version = '1.0.0';\nif (!data.client_name) data.client_name = 'Unknown Client';\n\n// Flatten contact fields for SQL and downstream outbox payloads.\nconst contact = data.primary_contact || {};\ndata.primary_contact_name = (data.primary_contact_name || contact.name || 'Unknown').trim();\ndata.primary_contact_email = (data.primary_contact_email || contact.email || 'test@example.com').trim().toLowerCase();\n\n// Ownership (hard requirement at intake)\nconst owner = data.delivery_owner || {};\ndata.delivery_owner_name = (data.delivery_owner_name || owner.name || '').trim();\ndata.delivery_owner_email = (data.delivery_owner_email || owner.email || '').trim().toLowerCase();\nif (!data.delivery_owner_email) {\n  throw new Error('delivery_owner.email (or delivery_owner_email) is required');\n}\n\n// Foundation fields (optional at intake, but required for Ready-to-Deliver)\ndata.primary_domain = String(data.primary_domain || data.domain || '').trim().toLowerCase() || null;\ndata.scope_doc_url = String(data.scope_doc_url || '').trim() || null;\ndata.sow_url = String(data.sow_url || '').trim() || null;\ndata.billing_terms_summary = String(data.billing_terms_summary || '').trim() || null;\ndata.billing_terms_url = String(data.billing_terms_url || '').trim() || null;\ndata.credential_vault_ref = String(data.credential_vault_ref || '').trim() || null;\n\n// Keep deliverables as an array of strings in v1.\nconst deliverables = Array.isArray(data.deliverables) ? data.deliverables : null;\ndata.deliverables_json = deliverables;\n\ndata._now = now.toISOString();\nreturn [{ json: data }];\n"
+      },
+      "id": "e4b7e6ac-86fa-4c2f-9030-72df6a3139e2",
+      "name": "Normalize Intake",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH ins AS (\n  INSERT INTO onboarding_clients (\n    id,\n    client_name,\n    primary_contact_name,\n    primary_contact_email,\n    primary_domain,\n    delivery_owner_name,\n    delivery_owner_email,\n    scope_doc_url,\n    sow_url,\n    billing_terms_summary,\n    billing_terms_url,\n    deliverables_json,\n    credential_vault_ref,\n    schema_version,\n    state_machine_version,\n    correlation_id,\n    current_state,\n    state_entered_at,\n    last_event_at,\n    created_at,\n    updated_at\n  ) VALUES (\n    COALESCE(NULLIF('{{$json.client_id || \"\"}}', '')::uuid, gen_random_uuid()),\n    '{{$json.client_name}}',\n    '{{$json.primary_contact_name}}',\n    '{{$json.primary_contact_email}}',\n    NULLIF('{{$json.primary_domain || \"\"}}', ''),\n    NULLIF('{{$json.delivery_owner_name || \"\"}}', ''),\n    NULLIF('{{$json.delivery_owner_email || \"\"}}', ''),\n    NULLIF('{{$json.scope_doc_url || \"\"}}', ''),\n    NULLIF('{{$json.sow_url || \"\"}}', ''),\n    NULLIF('{{$json.billing_terms_summary || \"\"}}', ''),\n    NULLIF('{{$json.billing_terms_url || \"\"}}', ''),\n    NULLIF('{{$json.deliverables_json && JSON.stringify($json.deliverables_json).replace(/'/g, \"''\")}}','')::jsonb,\n    NULLIF('{{$json.credential_vault_ref || \"\"}}', ''),\n    '{{$json.schema_version}}',\n    '{{$json.state_machine_version}}',\n    COALESCE(NULLIF('{{$json.correlation_id || \"\"}}', ''), gen_random_uuid()::text),\n    'state.signed',\n    now(),\n    now(),\n    now(),\n    now()\n  )\n  ON CONFLICT (id) DO UPDATE SET\n    client_name = EXCLUDED.client_name,\n    primary_contact_name = EXCLUDED.primary_contact_name,\n    primary_contact_email = EXCLUDED.primary_contact_email,\n    primary_domain = COALESCE(EXCLUDED.primary_domain, onboarding_clients.primary_domain),\n    delivery_owner_name = COALESCE(EXCLUDED.delivery_owner_name, onboarding_clients.delivery_owner_name),\n    delivery_owner_email = COALESCE(EXCLUDED.delivery_owner_email, onboarding_clients.delivery_owner_email),\n    scope_doc_url = COALESCE(EXCLUDED.scope_doc_url, onboarding_clients.scope_doc_url),\n    sow_url = COALESCE(EXCLUDED.sow_url, onboarding_clients.sow_url),\n    billing_terms_summary = COALESCE(EXCLUDED.billing_terms_summary, onboarding_clients.billing_terms_summary),\n    billing_terms_url = COALESCE(EXCLUDED.billing_terms_url, onboarding_clients.billing_terms_url),\n    deliverables_json = COALESCE(EXCLUDED.deliverables_json, onboarding_clients.deliverables_json),\n    credential_vault_ref = COALESCE(EXCLUDED.credential_vault_ref, onboarding_clients.credential_vault_ref),\n    schema_version = EXCLUDED.schema_version,\n    state_machine_version = EXCLUDED.state_machine_version,\n    last_event_at = now(),\n    updated_at = now()\n  RETURNING\n    id,\n    client_name,\n    primary_contact_name,\n    primary_contact_email,\n    schema_version,\n    state_machine_version,\n    correlation_id,\n    current_state\n)\nSELECT\n  id AS client_id,\n  client_name,\n  primary_contact_name,\n  primary_contact_email,\n  schema_version,\n  state_machine_version,\n  correlation_id,\n  current_state,\n  gen_random_uuid() AS event_id\nFROM ins;"
+      },
+      "id": "1eb58b60-d15f-42ca-8eb4-152c87e16cfa",
+      "name": "Insert Client",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Initialize access items from registry (inline list for now)\n// due_at = next reminder time (moves)\n// escalation_at fixed\nconst keys = ['ga4_access','gsc_access','gtm_access','cms_access','dns_access'];\nconst cadenceDays = [2,4,7];\nconst escalationDays = 10;\nconst now = new Date();\nconst due = new Date(now.getTime());\ndue.setDate(due.getDate() + cadenceDays[0]);\nconst esc = new Date(now.getTime());\nesc.setDate(esc.getDate() + escalationDays);\n\nreturn keys.map((k) => ({\n  json: {\n    // client context\n    client_id: $json.client_id,\n    correlation_id: $json.correlation_id,\n    event_id: $json.event_id,\n    client_name: $json.client_name,\n    primary_contact_name: $json.primary_contact_name,\n    primary_contact_email: $json.primary_contact_email,\n\n    // access item\n    item_key: k,\n    status: 'missing',\n    requested_at: now.toISOString(),\n    due_at: due.toISOString(),\n    escalation_at: esc.toISOString(),\n    reminder_count: 0,\n  },\n}));\n"
+      },
+      "id": "c16657a5-6797-4c99-922c-4146876b6fe5",
+      "name": "Init Access Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH ins AS (\n  INSERT INTO onboarding_access_items (\n    client_id,\n    item_key,\n    status,\n    requested_at,\n    due_at,\n    escalation_at,\n    reminder_count\n  ) VALUES (\n    '{{$json.client_id}}'::uuid,\n    '{{$json.item_key}}',\n    '{{$json.status}}',\n    '{{$json.requested_at}}'::timestamptz,\n    '{{$json.due_at}}'::timestamptz,\n    '{{$json.escalation_at}}'::timestamptz,\n    {{$json.reminder_count}}\n  )\n  ON CONFLICT (client_id, item_key) DO NOTHING\n  RETURNING 1\n)\nSELECT\n  '{{$json.client_id}}'::uuid AS client_id,\n  '{{$json.correlation_id}}' AS correlation_id,\n  '{{$json.event_id}}'::uuid AS event_id,\n  '{{$json.client_name}}' AS client_name,\n  '{{$json.primary_contact_name}}' AS primary_contact_name,\n  '{{$json.primary_contact_email}}' AS primary_contact_email\n;"
+      },
+      "id": "7d28de8f-9165-4c4d-be72-8ca132d16531",
+      "name": "Insert Access Items",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build internal event for orchestrator (no Node.js require() allowed)\nconst first = $input.first().json;\nconst nowIso = new Date().toISOString();\n\nreturn [{\n  json: {\n    event_id: first.event_id,\n    event_type: 'event.intake_received',\n    client_id: first.client_id,\n    correlation_id: first.correlation_id,\n    source_type: 'internal',\n    occurred_at: nowIso,\n    received_at: nowIso,\n    event_schema_version: '1.0.0',\n    event_version: '1.0.0',\n    payload: {\n      intake: true,\n      client_name: first.client_name,\n      primary_contact_name: first.primary_contact_name,\n      primary_contact_email: first.primary_contact_email,\n    },\n  },\n}];\n"
+      },
+      "id": "4ab167ff-2432-4cd1-a191-f5c0fb8f643a",
+      "name": "Build Intake Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
+        "method": "POST",
+        "options": {
+          "timeout": 10000
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{$json}}"
+      },
+      "id": "6820967e-3102-47bd-b01f-5c05a08bc99c",
+      "name": "POST Orchestrator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1320,
+        0
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "responseCode": 200,
+        "responseData": "={{$json}}"
+      },
+      "id": "748c9c55-8471-4f18-b29c-10540a7c2ae1",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Intake": {
+      "main": [
+        [
+          {
+            "node": "Insert Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Client": {
+      "main": [
+        [
+          {
+            "node": "Init Access Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Access Items": {
+      "main": [
+        [
+          {
+            "node": "Insert Access Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Access Items": {
+      "main": [
+        [
+          {
+            "node": "Build Intake Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Intake Event": {
+      "main": [
+        [
+          {
+            "node": "POST Orchestrator",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST Orchestrator": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "1"
+}
