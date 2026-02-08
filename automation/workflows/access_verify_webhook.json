@@ -48,22 +48,16 @@
     {
       "id": "85c9b4b9-1860-4fe0-8f01-1009f08bbb21",
       "name": "POST Orchestrator",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4,
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1,
       "position": [
         660,
         0
       ],
       "parameters": {
-        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
-        "method": "POST",
-        "options": {
-          "timeout": 20000
-        },
-        "sendBody": true,
-        "contentType": "json",
-        "specifyBody": "json",
-        "jsonBody": "={{$json}}"
+        "workflowId": "={{$env.ORCHESTRATOR_WORKFLOW_ID || 'q1OjTpx1JRfcEzeD'}}",
+        "options": {},
+        "mode": "each"
       }
     },
     {

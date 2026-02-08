@@ -2,7 +2,7 @@
   "name": "access_confirm_submit_webhook",
   "nodes": [
     {
-      "id": "4ee729f0-fede-4544-b9ba-8cb543841edd",
+      "id": "08bf1021-958b-4f59-bade-ca2bb9468a5b",
       "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
@@ -10,6 +10,7 @@
         0,
         0
       ],
+      "webhookId": "seo-onboarding-access-confirm-submit",
       "parameters": {
         "path": "onboarding/access/confirm/submit",
         "httpMethod": "POST",
@@ -18,266 +19,104 @@
       }
     },
     {
-      "id": "4b08ae49-56ff-4263-9a73-5480646677ab",
-      "name": "Normalize Token",
+      "id": "2ee19087-53bc-4d5e-926d-41245853750e",
+      "name": "Extract Token",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        220,
+        240,
         0
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const q = $json.query || {};\nconst body = $json.body || {};\n\n// HTML form posts x-www-form-urlencoded; n8n typically exposes fields on $json.body.\nconst token = body.token || q.token || $json.token || null;\n\nconst t = token ? String(token).trim() : '';\nconst uuidRe = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$/;\n\nif (!t || !uuidRe.test(t)) {\n  return [{ json: { ok: false, error_code: 'bad_token', token: t } }];\n}\n\nreturn [{\n  json: {\n    ok: true,\n    token: t,\n    origin: ($json.headers && $json.headers.origin) ? String($json.headers.origin) : null,\n    referer: ($json.headers && ($json.headers.referer || $json.headers.referrer)) ? String($json.headers.referer || $json.headers.referrer) : null,\n  }\n}];\n"
+        "jsCode": "const q = $json.query || {};\nconst body = $json.body || {};\nconst token = (body.token ?? q.token ?? $json.token ?? '').toString().trim();\nconst token_sql = \"'\" + token.replace(/'/g, \"''\") + \"'\";\nreturn [{ json: { token, token_sql } }];\n"
       }
     },
     {
-      "id": "513264e7-fd48-4b61-80a8-bb524405cfbe",
-      "name": "Token Valid?",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 2,
-      "position": [
-        440,
-        0
-      ],
-      "parameters": {
-        "rules": {
-          "values": [
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "={{$json.ok}}",
-                  "typeValidation": "strict"
-                },
-                "conditions": [
-                  {
-                    "leftValue": "={{$json.ok}}",
-                    "rightValue": true,
-                    "operator": {
-                      "type": "boolean",
-                      "operation": "true"
-                    }
-                  }
-                ]
-              },
-              "renameOutput": true,
-              "outputKey": "valid"
-            }
-          ]
-        },
-        "fallbackOutput": "invalid",
-        "options": {}
-      }
-    },
-    {
-      "id": "c6058317-cf5d-48db-ac4b-0400b334cf2d",
+      "id": "40cedc5a-013f-419f-9c09-29df393c5b69",
       "name": "Lookup Token (DB)",
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 1,
       "position": [
-        660,
+        520,
         0
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "=WITH tok AS (\n  SELECT\n    t.client_id,\n    t.item_key,\n    t.token,\n    t.expires_at,\n    t.used_at,\n    t.revoked_at,\n    c.client_name,\n    c.correlation_id\n  FROM onboarding_access_tokens t\n  JOIN onboarding_clients c ON c.id = t.client_id\n  WHERE t.token = '{{$node[\"Normalize Token\"].json.token}}'::uuid\n  LIMIT 1\n)\nSELECT\n  CASE WHEN EXISTS (SELECT 1 FROM tok) THEN true ELSE false END AS ok,\n  CASE\n    WHEN NOT EXISTS (SELECT 1 FROM tok) THEN 'not_found'\n    WHEN (SELECT revoked_at FROM tok) IS NOT NULL THEN 'revoked'\n    WHEN (SELECT expires_at FROM tok) <= now() THEN 'expired'\n    ELSE NULL\n  END AS error_code,\n  (SELECT client_id::text FROM tok) AS client_id,\n  (SELECT item_key FROM tok) AS item_key,\n  (SELECT token::text FROM tok) AS token,\n  (SELECT used_at FROM tok) AS used_at,\n  (SELECT client_name FROM tok) AS client_name,\n  (SELECT correlation_id FROM tok) AS correlation_id;\n"
+        "query": "=WITH tok AS (\n  SELECT\n    t.client_id,\n    t.item_key,\n    t.token,\n    t.expires_at,\n    t.used_at,\n    t.revoked_at,\n    c.client_name,\n    c.correlation_id\n  FROM onboarding_access_tokens t\n  JOIN onboarding_clients c ON c.id = t.client_id\n  WHERE t.token::text = {{$node[\"Extract Token\"].json.token_sql}}\n  LIMIT 1\n)\nSELECT\n  CASE WHEN EXISTS (SELECT 1 FROM tok) THEN true ELSE false END AS ok,\n  CASE\n    WHEN NOT EXISTS (SELECT 1 FROM tok) THEN 'not_found'\n    WHEN (SELECT revoked_at FROM tok) IS NOT NULL THEN 'revoked'\n    WHEN (SELECT expires_at FROM tok) <= now() THEN 'expired'\n    ELSE NULL\n  END AS error_code,\n  (SELECT client_id::text FROM tok) AS client_id,\n  (SELECT item_key FROM tok) AS item_key,\n  (SELECT token::text FROM tok) AS token,\n  (SELECT used_at FROM tok) AS used_at,\n  (SELECT client_name FROM tok) AS client_name,\n  (SELECT correlation_id FROM tok) AS correlation_id;\n"
       }
     },
     {
-      "id": "b74cafd2-9833-4fd1-9886-112750832850",
-      "name": "Lookup OK?",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 2,
-      "position": [
-        880,
-        0
-      ],
-      "parameters": {
-        "rules": {
-          "values": [
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "={{$json.error_code}}",
-                  "typeValidation": "strict"
-                },
-                "conditions": [
-                  {
-                    "leftValue": "={{$json.error_code}}",
-                    "rightValue": "",
-                    "operator": {
-                      "type": "string",
-                      "operation": "empty"
-                    }
-                  }
-                ]
-              },
-              "renameOutput": true,
-              "outputKey": "ok"
-            }
-          ]
-        },
-        "fallbackOutput": "error",
-        "options": {}
-      }
-    },
-    {
-      "id": "1f25429a-224a-4f07-a39f-2c341683511a",
-      "name": "Already Used?",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 2,
-      "position": [
-        1100,
-        0
-      ],
-      "parameters": {
-        "rules": {
-          "values": [
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "={{$json.used_at}}",
-                  "typeValidation": "strict"
-                },
-                "conditions": [
-                  {
-                    "leftValue": "={{$json.used_at}}",
-                    "rightValue": "",
-                    "operator": {
-                      "type": "string",
-                      "operation": "notEmpty"
-                    }
-                  }
-                ]
-              },
-              "renameOutput": true,
-              "outputKey": "used"
-            }
-          ]
-        },
-        "fallbackOutput": "unused",
-        "options": {}
-      }
-    },
-    {
-      "id": "8c5ccb68-26f1-4772-b644-97ce99a8a8e6",
-      "name": "Build Event (access_item_confirmed)",
+      "id": "6fb91f71-fc4c-4839-91f5-bad287f4134a",
+      "name": "Build Submit",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1320,
+        820,
         0
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const nowIso = new Date().toISOString();\n\nreturn [{\n  json: {\n    event_id: null,\n    dedupe_key: null,\n    event_type: 'event.access_item_confirmed',\n    client_id: $json.client_id,\n    correlation_id: $json.correlation_id || null,\n    source_type: 'external',\n    source: 'access_confirm_submit_webhook',\n    stable_source_id: `access_confirm:${$json.token}`,\n    occurred_at: nowIso,\n    received_at: nowIso,\n    event_schema_version: '1.0.0',\n    event_version: '1.0.0',\n    canonical_payload: { token: $json.token, item_key: $json.item_key },\n    payload: { token: $json.token, item_key: $json.item_key },\n  }\n}];\n"
+        "jsCode": "const row = $json;\nconst instructionsUrl = $env.ACCESS_INSTRUCTIONS_URL || '#';\n\nconst esc = (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n\nconst ok = !!row.ok && !row.error_code;\nconst already = !!row.used_at;\nconst should_emit = ok && !already;\n\nlet title = 'Confirmed';\nlet msg = 'Thanks. We recorded this step.';\n\nif (!row.ok) {\n  title = 'Invalid link';\n  msg = 'This confirmation link is invalid. Please request a fresh email from your SEO team.';\n} else if (row.error_code === 'expired') {\n  title = 'Link expired';\n  msg = 'This confirmation link expired. Please request a fresh email from your SEO team.';\n} else if (row.error_code === 'revoked') {\n  title = 'Link revoked';\n  msg = 'This confirmation link is no longer valid. Please request a fresh email from your SEO team.';\n} else if (already) {\n  title = 'Already confirmed';\n  msg = 'This access item was already confirmed.';\n} else {\n  title = `Confirmed: ${esc(row.item_key || 'access')}`;\n  msg = 'Thanks. You can close this page.';\n}\n\nconst html = `<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n<title>${esc(title)}</title>\n<style>\n  body{font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial; background:#0b1220; color:#e5e7eb; padding:24px;}\n  .card{max-width:640px;margin:0 auto;background:#111827;border:1px solid #1f2937;border-radius:14px;padding:20px;}\n  .muted{color:#9ca3af}\n  a{color:#93c5fd}\n</style></head>\n<body>\n  <div class=\"card\">\n    <h1 style=\"margin:0 0 12px 0;\">${esc(title)}</h1>\n    <p style=\"margin:0 0 12px 0;\">${msg}</p>\n    <p class=\"muted\" style=\"margin:16px 0 0 0;\">Need help? <a href=\"${esc(instructionsUrl)}\" target=\"_blank\" rel=\"noopener\">Open access instructions</a></p>\n  </div>\n</body></html>`;\n\nconst payload = should_emit\n  ? {\n      event_type: 'event.access_item_confirmed',\n      source_type: 'external',\n      source: 'access_confirm_submit_webhook',\n      client_id: row.client_id,\n      stable_source_id: 'access_confirm:' + row.token,\n      canonical_payload: { token: row.token, item_key: row.item_key },\n      payload: { token: row.token, item_key: row.item_key },\n    }\n  : { status: 'noop' };\n\nreturn [{ json: { html, should_emit, payload } }];\n"
       }
     },
     {
-      "id": "71374e9e-ab9f-4cad-852a-004485ad7ed6",
-      "name": "POST Orchestrator",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4,
-      "position": [
-        1540,
-        0
-      ],
-      "continueOnFail": true,
-      "parameters": {
-        "url": "={{($env.N8N_BASE_URL || 'http://localhost:5678') + '/webhook/onboarding/event'}}",
-        "method": "POST",
-        "options": {
-          "timeout": 20000
-        },
-        "sendBody": true,
-        "contentType": "json",
-        "specifyBody": "json",
-        "jsonBody": "={{$json}}"
-      }
-    },
-    {
-      "id": "143a2501-9b2d-49b4-839f-cb878e695aff",
-      "name": "Orchestrator OK?",
-      "type": "n8n-nodes-base.switch",
-      "typeVersion": 2,
-      "position": [
-        1760,
-        0
-      ],
-      "parameters": {
-        "rules": {
-          "values": [
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "={{$json.statusCode}}",
-                  "typeValidation": "strict"
-                },
-                "conditions": [
-                  {
-                    "leftValue": "={{$json.statusCode}}",
-                    "rightValue": 200,
-                    "operator": {
-                      "type": "number",
-                      "operation": "equal"
-                    }
-                  }
-                ]
-              },
-              "renameOutput": true,
-              "outputKey": "ok"
-            }
-          ]
-        },
-        "fallbackOutput": "error",
-        "options": {}
-      }
-    },
-    {
-      "id": "c74605f1-f867-4e1f-9c00-9393f13d58fd",
-      "name": "Build HTML (Confirmed)",
+      "id": "549141a8-6e4a-4da2-96de-e0c3ee74dffe",
+      "name": "Prepare Payload",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1980,
+        1040,
         0
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const brandName = ($env.BRAND_NAME || 'SEO Onboarding').trim();\nconst brandColor = ($env.BRAND_COLOR || '#0f766e').trim();\nconst instructionsUrl = String($env.ACCESS_INSTRUCTIONS_URL || '').trim();\n\nconst escapeHtml = (s) => String(s)\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/\"/g, '&quot;')\n  .replace(/'/g, '&#39;');\n\nconst docBtn = instructionsUrl\n  ? `<a href=\"${escapeHtml(instructionsUrl)}\" style=\"display:inline-block;background:${escapeHtml(brandColor)};color:#fff;text-decoration:none;padding:12px 14px;border-radius:10px;font-weight:800;\">Open Access Instructions</a>`\n  : '';\n\nconst html = `<!doctype html>\n<html>\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n    <title>Confirmed</title>\n  </head>\n  <body style=\"margin:0;padding:22px;background:#f4f7fb;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;\">\n    <div style=\"max-width:680px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;\">\n      <div style=\"padding:16px 18px;background:${escapeHtml(brandColor)};color:#fff;\">\n        <div style=\"font-weight:900;font-size:18px;\">${escapeHtml(brandName)}</div>\n      </div>\n      <div style=\"padding:18px;\">\n        <div style=\"font-size:18px;font-weight:900;color:#111827;\">Thanks. Marked as done.</div>\n        <p style=\"margin:10px 0 0;color:#111827;\">We recorded your confirmation. Our team will verify access shortly.</p>\n        <div style=\"margin-top:16px;\">${docBtn}</div>\n      </div>\n    </div>\n  </body>\n</html>`;\n\nreturn [{ json: { html } }];\n"
+        "jsCode": "return [{ json: $node['Build Submit'].json.payload }];"
       }
     },
     {
-      "id": "2942ae61-76f7-47c4-8ead-6fb8c241b4e1",
-      "name": "Build HTML (Error)",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        1980,
-        200
-      ],
-      "parameters": {
-        "mode": "runOnceForAllItems",
-        "jsCode": "const data = $json[0] || $json;\n\nconst brandName = ($env.BRAND_NAME || 'SEO Onboarding').trim();\nconst brandColor = ($env.BRAND_COLOR || '#0f766e').trim();\nconst instructionsUrl = String($env.ACCESS_INSTRUCTIONS_URL || '').trim();\n\nconst errorCode = data.error_code || data.errorMessage || 'unknown';\nconst msgByCode = {\n  bad_token: 'This link is invalid.',\n  not_found: 'This link is invalid.',\n  expired: 'This link has expired. Request a fresh access email.',\n  revoked: 'This link was revoked. Request a fresh access email.',\n};\nconst message = msgByCode[errorCode] || 'We could not record your confirmation right now. Please try again.';\n\nconst escapeHtml = (s) => String(s)\n  .replace(/&/g, '&amp;')\n  .replace(/</g, '&lt;')\n  .replace(/>/g, '&gt;')\n  .replace(/\"/g, '&quot;')\n  .replace(/'/g, '&#39;');\n\nconst docBtn = instructionsUrl\n  ? `<a href=\"${escapeHtml(instructionsUrl)}\" style=\"display:inline-block;background:${escapeHtml(brandColor)};color:#fff;text-decoration:none;padding:12px 14px;border-radius:10px;font-weight:800;\">Open Access Instructions</a>`\n  : '';\n\nconst html = `<!doctype html>\n<html>\n  <head>\n    <meta charset=\"utf-8\" />\n    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n    <title>Confirm Access</title>\n  </head>\n  <body style=\"margin:0;padding:22px;background:#f4f7fb;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;\">\n    <div style=\"max-width:680px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;overflow:hidden;\">\n      <div style=\"padding:16px 18px;background:${escapeHtml(brandColor)};color:#fff;\">\n        <div style=\"font-weight:900;font-size:18px;\">${escapeHtml(brandName)}</div>\n      </div>\n      <div style=\"padding:18px;\">\n        <div style=\"font-size:18px;font-weight:900;color:#111827;\">Cannot confirm</div>\n        <p style=\"margin:10px 0 0;color:#111827;\">${escapeHtml(message)}</p>\n        <div style=\"margin-top:16px;\">${docBtn}</div>\n      </div>\n    </div>\n  </body>\n</html>`;\n\nreturn [{ json: { html } }];\n"
-      }
-    },
-    {
-      "id": "73bea05b-954f-453c-ab34-2133726fdc5b",
-      "name": "Respond",
-      "type": "n8n-nodes-base.respondToWebhook",
+      "id": "9cc9072c-af04-4f53-8bc3-1c7f2f91144e",
+      "name": "Dispatch",
+      "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1,
       "position": [
-        2200,
+        1260,
         0
       ],
       "parameters": {
-        "responseCode": 200,
-        "responseData": "={{$json.html}}",
+        "workflowId": "={{$node['Build Submit'].json.should_emit ? ($env.ORCHESTRATOR_WORKFLOW_ID || 'q1OjTpx1JRfcEzeD') : ($env.ACCESS_CONFIRM_NOOP_WORKFLOW_ID || 'myiRl6Y2K8lPHmWy')}}",
+        "options": {},
+        "mode": "each"
+      }
+    },
+    {
+      "id": "2b9b9b5e-5dc0-4777-9e52-bdc674d27850",
+      "name": "Pass HTML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1480,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return [{ json: { html: $node['Build Submit'].json.html } }];"
+      }
+    },
+    {
+      "id": "bbed8baf-ccd8-42c9-9209-06b64f8094aa",
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1700,
+        0
+      ],
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{$node[\"Pass HTML\"].json.html}}",
         "options": {
+          "responseCode": 200,
           "responseHeaders": {
             "entries": [
               {
@@ -307,36 +146,18 @@
       "main": [
         [
           {
-            "node": "Normalize Token",
+            "node": "Extract Token",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Normalize Token": {
-      "main": [
-        [
-          {
-            "node": "Token Valid?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Token Valid?": {
+    "Extract Token": {
       "main": [
         [
           {
             "node": "Lookup Token (DB)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Build HTML (Error)",
             "type": "main",
             "index": 0
           }
@@ -347,101 +168,47 @@
       "main": [
         [
           {
-            "node": "Lookup OK?",
+            "node": "Build Submit",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Lookup OK?": {
+    "Build Submit": {
       "main": [
         [
           {
-            "node": "Already Used?",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Build HTML (Error)",
+            "node": "Prepare Payload",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Already Used?": {
+    "Prepare Payload": {
       "main": [
         [
           {
-            "node": "Build HTML (Confirmed)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Build Event (access_item_confirmed)",
+            "node": "Dispatch",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Build Event (access_item_confirmed)": {
+    "Dispatch": {
       "main": [
         [
           {
-            "node": "POST Orchestrator",
+            "node": "Pass HTML",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "POST Orchestrator": {
-      "main": [
-        [
-          {
-            "node": "Orchestrator OK?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Orchestrator OK?": {
-      "main": [
-        [
-          {
-            "node": "Build HTML (Confirmed)",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Build HTML (Error)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Build HTML (Confirmed)": {
-      "main": [
-        [
-          {
-            "node": "Respond",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Build HTML (Error)": {
+    "Pass HTML": {
       "main": [
         [
           {
@@ -453,7 +220,6 @@
       ]
     }
   },
-  "active": false,
   "settings": {},
-  "versionId": "1"
+  "active": false
 }
